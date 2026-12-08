@@ -59,6 +59,7 @@ def record_current_state(
     status: str = "playing",
     logical_img: Image.Image | None = None,
     saturation: float = 0.6,
+    description: str | None = None,
 ):
     if logical_img is not None:
         sim = simulate_spectra6(logical_img, saturation)
@@ -75,6 +76,7 @@ def record_current_state(
 
     payload = {
         "filename": filename if filename is not None else existing.get("filename"),
+        "description": description if description is not None else existing.get("description", ""),
         "slideshow": slideshow,
         "reason": reason,
         "orientation": orientation,
@@ -84,6 +86,7 @@ def record_current_state(
     }
     if status == "cleared":
         payload["filename"] = None
+        payload["description"] = ""
     write_atomic_json(STATE_FILE, payload)
 
 def build_queue(settings: dict, slideshow_name: str) -> list[Path]:
@@ -223,6 +226,7 @@ def main():
             status=cur_status,
             logical_img=img,
             saturation=params["saturation"],
+            description=params.get("description", ""),
         )
         physical_img = rotate_for_display(img, orientation)
         show_image(physical_img, params["saturation"])

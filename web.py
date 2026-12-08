@@ -302,6 +302,7 @@ NOW_TEMPLATE = """<!DOCTYPE html>
       <div class="meta-item">
         <small>Current Image</small>
         <strong id="curFile">Loading...</strong>
+        <span id="curDesc" style="font-size:0.84rem; color:var(--muted); display:none;"></span>
       </div>
       <div class="meta-item">
         <small>Slideshow</small>
@@ -462,6 +463,13 @@ async function pollCurrent() {
 
     const fname = data.filename;
     document.getElementById('curFile').textContent = fname || (status === 'cleared' ? 'Screen Cleared (White)' : 'Waiting for frame...');
+    const descEl = document.getElementById('curDesc');
+    if (fname && data.description) {
+      descEl.textContent = data.description;
+      descEl.style.display = 'block';
+    } else {
+      descEl.style.display = 'none';
+    }
     const showName = data.slideshow === '__all__' ? 'All Library Photos' : (data.slideshow || '—');
     document.getElementById('curShow').textContent = data.reason ? `${showName} (${data.reason})` : showName;
     document.getElementById('curOrient').textContent = data.orientation || '—';
@@ -635,7 +643,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <h3><span>Photo Settings: <strong id="activeFilename" style="color:var(--text)"></strong></span></h3>
+      <h3 style="flex-wrap:wrap; gap:0.6rem;">
+        <span>Photo Settings: <strong id="activeFilename" style="color:var(--text)"></strong></span>
+        <div style="display:flex; align-items:center; gap:0.4rem;">
+          <input type="text" id="renameInput" placeholder="New filename" style="width:220px; font-size:0.84rem;">
+          <button type="button" class="secondary small" onclick="renameCurrentPhoto()">Rename File</button>
+        </div>
+      </h3>
+
+      <div style="margin-bottom:0.85rem; display:flex; flex-direction:column; gap:0.35rem; font-size:0.85rem;">
+        <label for="photoDescInput" style="color:var(--muted);">Description / Caption</label>
+        <input type="text" id="photoDescInput" placeholder="Add a note, date, location, or story for this photo..." style="width:100%;">
+      </div>
 
       <div class="membership-bar">
         <strong>Included in Slideshows:</strong>
@@ -891,7 +910,11 @@ function renderSidebar() {
     div.className = 'photo-item' + (name === state.current ? ' active' : '');
     div.onclick = () => selectPhoto(name);
     const memberShows = getPhotoShows(name);
-    const subLabel = memberShows.length ? memberShows.join(', ') : 'Not in any slideshow';
+    const desc = (state.settings.overrides[name] || {}).description || '';
+    const subParts = [];
+    if (desc) subParts.push(desc);
+    subParts.push(memberShows.length ? memberShows.join(', ') : 'Not in any slideshow');
+    const subLabel = subParts.join(' • ');
     div.innerHTML = `
       <img src="/thumb/${encodeURIComponent(name)}" loading="lazy">
       <div class="photo-meta">
@@ -935,9 +958,11 @@ function selectPhoto(name) {
   renderMembershipCheckboxes(name);
   document.getElementById('editorMain').style.display = 'flex';
   document.getElementById('activeFilename').textContent = name;
+  document.getElementById('renameInput').value = name;
   document.getElementById('downloadLink').href = `/download/${encodeURIComponent(name)}`;
 
   const params = { ...state.settings.defaults, ...(state.settings.overrides[name] || {}) };
+  document.getElementById('photoDescInput').value = params.description || '';
   document.getElementById('fitMode').value = params.fit_mode;
   document.getElementById('rotateDeg').value = String(params.rotate ?? 0);
   document.getElementById('flipH').checked = Boolean(params.flip_h);
@@ -966,6 +991,7 @@ function syncLabels() {
 
 function currentFormParams() {
   return {
+    description: document.getElementById('photoDescInput').value.trim(),
     fit_mode: document.getElementById('fitMode').value,
     rotate: parseInt(document.getElementById('rotateDeg').value, 10) || 0,
     flip_h: document.getElementById('flipH').checked,
@@ -1072,6 +1098,25 @@ async function saveCurrentPhoto() {
   if (res.ok) {
     toast(`Saved settings for ${state.current}`);
     await init();
+  }
+}
+
+async function renameCurrentPhoto() {
+  if (!state.current) return;
+  const newName = document.getElementById('renameInput').value.trim();
+  if (!newName || newName === state.current) return;
+  const res = await fetch(`/api/rename/${encodeURIComponent(state.current)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ new_name: newName })
+  });
+  const data = await res.json();
+  if (res.ok && data.ok) {
+    toast(`Renamed to ${data.new_name}`);
+    state.current = data.new_name;
+    await init();
+  } else {
+    toast(data.error || 'Could not rename photo');
   }
 }
 
@@ -1458,6 +1503,7 @@ def api_photo_config(filename):
 
     body = request.get_json(force=True)
     settings["overrides"][path.name] = {
+        "description": str(body.get("description", "")).strip(),
         "fit_mode": body.get("fit_mode", "crop"),
         "rotate": int(body.get("rotate", 0)) % 360,
         "flip_h": bool(body.get("flip_h", False)),
@@ -1581,6 +1627,61 @@ def api_upload():
         TRIGGER_FILE.write_text(uploaded[0], encoding="utf-8")
         shown_now = True
     return jsonify({"uploaded": uploaded, "shown_now": shown_now})
+
+@app.route("/api/rename/<path:filename>", methods=["POST"])
+def api_rename_photo(filename):
+    path = safe_photo_path(filename)
+    body = request.get_json(force=True)
+    raw_new = str(body.get("new_name", "")).strip()
+    if not raw_new:
+        return jsonify({"ok": False, "error": "New filename cannot be empty"}), 400
+
+    # Preserve original extension if user omitted it or changed to an invalid one
+    orig_suffix = path.suffix
+    candidate = Path(raw_new)
+    if candidate.suffix.lower() not in VALID_EXTS:
+        raw_new = f"{raw_new}{orig_suffix}"
+
+    safe_new = secure_filename(raw_new)
+    if not safe_new or Path(safe_new).suffix.lower() not in VALID_EXTS:
+        return jsonify({"ok": False, "error": "Invalid filename"}), 400
+
+    target = (PHOTO_DIR / safe_new).resolve()
+    if target.parent != PHOTO_DIR.resolve():
+        return jsonify({"ok": False, "error": "Invalid path"}), 400
+    if target == path:
+        return jsonify({"ok": True, "new_name": path.name})
+    if target.exists():
+        return jsonify({"ok": False, "error": f"A file named '{safe_new}' already exists"}), 409
+
+    path.rename(target)
+
+    old_thumb = THUMB_DIR / f"{path.name}.jpg"
+    new_thumb = THUMB_DIR / f"{target.name}.jpg"
+    if old_thumb.exists():
+        old_thumb.rename(new_thumb)
+
+    settings = load_settings()
+    if path.name in settings["overrides"]:
+        settings["overrides"][target.name] = settings["overrides"].pop(path.name)
+    for show_name, members in settings["slideshows"].items():
+        settings["slideshows"][show_name] = [
+            target.name if m == path.name else m for m in members
+        ]
+    save_settings(settings)
+
+    if STATE_FILE.exists():
+        try:
+            cur_state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            if cur_state.get("filename") == path.name:
+                cur_state["filename"] = target.name
+                tmp_state = STATE_FILE.with_suffix(".tmp")
+                tmp_state.write_text(json.dumps(cur_state, indent=2) + "\n", encoding="utf-8")
+                tmp_state.replace(STATE_FILE)
+        except Exception:
+            pass
+
+    return jsonify({"ok": True, "new_name": target.name})
 
 @app.route("/api/delete/<path:filename>", methods=["DELETE"])
 def api_delete(filename):

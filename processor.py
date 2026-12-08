@@ -43,6 +43,7 @@ DEFAULT_SETTINGS = {
     },
     "schedules": [],
     "defaults": {
+        "description": "",
         "fit_mode": "crop",
         "centering": [0.5, 0.5],
         "rotate": 0,

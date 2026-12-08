@@ -39,6 +39,7 @@ DOCS_DIR = BASE_DIR / "docs"
 
 DOC_PAGES = [
     ("readme", "Overview & Setup", BASE_DIR / "README.md"),
+    ("setup-and-dependencies", "Setup & Dependencies", DOCS_DIR / "setup-and-dependencies.md"),
     ("web-studio", "Web Studio & Now Playing", DOCS_DIR / "web-studio.md"),
     ("slideshows-schedules", "Slideshows & Schedules", DOCS_DIR / "slideshows-schedules.md"),
     ("hardware-buttons", "Hardware & Rear Buttons", DOCS_DIR / "hardware-buttons.md"),

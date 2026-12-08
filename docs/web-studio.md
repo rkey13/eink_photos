@@ -34,3 +34,7 @@ Click **Phone QR** (in the Studio or Now Playing header) or visit `http://<pi-ip
 * Scan the generated QR code with any smartphone camera to open the simplified mobile upload page.
 * Pick multiple photos from your phone's camera roll (duplicate filenames from phone cameras like `IMG_1234.JPG` are automatically suffixed with a timestamp so existing files are never overwritten).
 * Choose which slideshow receives the photos and optionally push the first photo onto the frame immediately.
+
+## 6. Remote Controls on /now, Renaming & Descriptions
+* Use **Previous**, **Pause / Resume**, **Next**, **Clear Screen**, and the **Active Slideshow** selector directly beneath the live display preview on /now.
+* Rename photo files safely from the Photo Settings header and attach a **Description / Caption** that appears in the Studio sidebar and under the active image on /now.

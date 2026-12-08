@@ -20,3 +20,6 @@ The Pimoroni Inky Impression 7.3" (2025) uses an **800×480** E Ink Spectra 6 pa
 ## E-Ink Refresh Behavior
 * Full 6-color Spectra 6 waveform updates take approximately **20–25 seconds** and flash intentionally to clear pigment ghosting.
 * Always shut down cleanly (`sudo shutdown -h now`) before unplugging power so the SD card and `settings.json` remain intact.
+
+## Web & Button Parity
+* Remote actions on /now map to the same state machine in frame.py as physical rear buttons A (Next), B (Previous), C (Pause/Resume), and D (Clear & Pause).

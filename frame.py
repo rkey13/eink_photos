@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
+import json
+import os
 import time
 import random
 import threading
+from datetime import datetime
 from pathlib import Path
 from PIL import Image
 from inky.auto import auto
@@ -17,9 +20,12 @@ from processor import (
     get_photo_params,
     prepare_image,
     rotate_for_display,
+    simulate_spectra6,
 )
 
 TRIGGER_FILE = BASE_DIR / ".show_now"
+STATE_FILE = BASE_DIR / "current_state.json"
+PREVIEW_FILE = BASE_DIR / "current_preview.png"
 
 BUTTONS = {
     5: "A",   # Next photo
@@ -38,6 +44,46 @@ state = {
     "lock": threading.Lock(),
     "event": threading.Event(),
 }
+
+def write_atomic_json(path: Path, payload: dict):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+def record_current_state(
+    filename: str | None,
+    slideshow: str,
+    reason: str,
+    orientation: str,
+    status: str = "playing",
+    logical_img: Image.Image | None = None,
+    saturation: float = 0.6,
+):
+    if logical_img is not None:
+        sim = simulate_spectra6(logical_img, saturation)
+        tmp_png = PREVIEW_FILE.with_suffix(".tmp.png")
+        sim.save(tmp_png, format="PNG")
+        os.replace(tmp_png, PREVIEW_FILE)
+
+    existing = {}
+    if STATE_FILE.exists():
+        try:
+            existing = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            existing = {}
+
+    payload = {
+        "filename": filename if filename is not None else existing.get("filename"),
+        "slideshow": slideshow,
+        "reason": reason,
+        "orientation": orientation,
+        "status": status,
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "updated_ts": time.time(),
+    }
+    if status == "cleared":
+        payload["filename"] = None
+    write_atomic_json(STATE_FILE, payload)
 
 def build_queue(settings: dict, slideshow_name: str) -> list[Path]:
     files = get_slideshow_photos(settings, slideshow_name)
@@ -103,9 +149,8 @@ def button_listener():
                         state["paused"] = not state["paused"]
                         status = "STOPPED (paused)" if state["paused"] else "RESUMED"
                         print(f"[Button C] Slideshow {status}")
-                        if not state["paused"]:
-                            state["action"] = "resume"
-                            state["event"].set()
+                        state["action"] = "pause_toggle"
+                        state["event"].set()
                     elif btn == "D":
                         print("[Button D] Clearing screen to white & pausing")
                         state["action"] = "clear"
@@ -142,11 +187,23 @@ def main():
         interval = max(5, int(settings["slideshow"]["interval_seconds"]))
         orientation = settings["slideshow"].get("orientation", "horizontal")
 
+        with state["lock"]:
+            cur_status = "paused" if state["paused"] else "playing"
+
         print(
             f"[{active_show} | {reason}] Displaying [{idx % len(photos) + 1}/{len(photos)}]: "
             f"{current_photo.name} (orient={orientation}, interval={interval}s, fit={params['fit_mode']})"
         )
         img = prepare_image(current_photo, params, orientation=orientation)
+        record_current_state(
+            filename=current_photo.name,
+            slideshow=active_show,
+            reason=reason,
+            orientation=orientation,
+            status=cur_status,
+            logical_img=img,
+            saturation=params["saturation"],
+        )
         physical_img = rotate_for_display(img, orientation)
         show_image(physical_img, params["saturation"])
 
@@ -171,9 +228,27 @@ def main():
                     show_image(blank, 0.5)
                     with state["lock"]:
                         state["paused"] = True
+                    orientation = settings["slideshow"].get("orientation", "horizontal")
+                    record_current_state(
+                        filename=None,
+                        slideshow=active_show,
+                        reason=reason,
+                        orientation=orientation,
+                        status="cleared",
+                        logical_img=blank,
+                    )
                     continue
-                elif action == "resume":
-                    elapsed = 0.0
+                elif action == "pause_toggle":
+                    orientation = settings["slideshow"].get("orientation", "horizontal")
+                    record_current_state(
+                        filename=current_photo.name,
+                        slideshow=active_show,
+                        reason=reason,
+                        orientation=orientation,
+                        status="paused" if paused else "playing",
+                    )
+                    if not paused:
+                        elapsed = 0.0
                     continue
                 elif action == "switch_show":
                     active_show, reason = resolve_active_slideshow(settings)
@@ -183,7 +258,6 @@ def main():
                 elif action == "jump" and target_file:
                     target_path = PHOTO_DIR / target_file
                     if target_path.is_file():
-                        # Display requested photo immediately even if not in current slideshow
                         photos = build_queue(settings, active_show)
                         matches = [i for i, p in enumerate(photos) if p.name == target_file]
                         if matches:
@@ -199,7 +273,6 @@ def main():
                     idx = (idx + 1) % len(photos)
                     break
             else:
-                # Check if schedule or manual slideshow selection changed while waiting
                 scheduled_show, _ = resolve_active_slideshow(settings)
                 if scheduled_show != active_show:
                     break

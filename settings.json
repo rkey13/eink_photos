@@ -1,22 +1,40 @@
 {
+  "slideshow": {
+    "interval_seconds": 3600,
+    "shuffle": true
+  },
   "defaults": {
     "fit_mode": "crop",
-    "centering": [0.5, 0.5],
+    "centering": [
+      0.5,
+      0.5
+    ],
     "saturation": 0.6,
     "color_boost": 1.25,
     "contrast": 1.08,
-    "bg_color": [255, 255, 255]
+    "bg_color": [
+      255,
+      255,
+      255
+    ]
   },
   "overrides": {
     "example_portrait.jpg": {
       "fit_mode": "contain",
-      "bg_color": [255, 255, 255],
+      "bg_color": [
+        255,
+        255,
+        255
+      ],
       "saturation": 0.65,
       "color_boost": 1.35
     },
     "example_landscape.png": {
       "fit_mode": "crop",
-      "centering": [0.5, 0.25],
+      "centering": [
+        0.5,
+        0.25
+      ],
       "contrast": 1.15
     }
   }

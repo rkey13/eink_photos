@@ -102,15 +102,27 @@ def watch_web_triggers():
     while True:
         if TRIGGER_FILE.exists():
             try:
-                target = TRIGGER_FILE.read_text(encoding="utf-8").strip()
+                raw = TRIGGER_FILE.read_text(encoding="utf-8").strip()
                 TRIGGER_FILE.unlink(missing_ok=True)
                 with state["lock"]:
-                    state["target_file"] = target
-                    state["action"] = "jump" if target else "switch_show"
+                    if raw == "cmd:next":
+                        state["action"] = "next"
+                    elif raw == "cmd:prev":
+                        state["action"] = "prev"
+                    elif raw == "cmd:pause_toggle":
+                        state["paused"] = not state["paused"]
+                        state["action"] = "pause_toggle"
+                    elif raw == "cmd:clear":
+                        state["action"] = "clear"
+                    elif raw:
+                        state["target_file"] = raw
+                        state["action"] = "jump"
+                    else:
+                        state["action"] = "switch_show"
                     state["event"].set()
             except Exception as exc:
                 print(f"[Web Trigger Error] {exc}")
-        time.sleep(0.5)
+        time.sleep(0.35)
 
 def button_listener():
     config = {

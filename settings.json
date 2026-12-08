@@ -1,7 +1,8 @@
 {
   "slideshow": {
     "interval_seconds": 30,
-    "shuffle": true
+    "shuffle": true,
+    "orientation": "horizontal"
   },
   "defaults": {
     "fit_mode": "crop",
@@ -10,14 +11,14 @@
       0.5
     ],
     "saturation": 0.6,
+    "brightness": 1.0,
     "color_boost": 1.25,
     "contrast": 1.08,
     "bg_color": [
       255,
       255,
       255
-    ],
-    "brightness": 1.0
+    ]
   },
   "overrides": {
     "example_portrait.jpg": {
@@ -54,18 +55,19 @@
       ]
     },
     "rockinghorse2.png": {
-      "fit_mode": "contain",
+      "fit_mode": "blur_fill",
       "centering": [
         0.5,
         0.5
       ],
-      "saturation": 0.6,
-      "color_boost": 1.25,
-      "contrast": 1.08,
+      "brightness": 0.6,
+      "saturation": 1.0,
+      "color_boost": 1.75,
+      "contrast": 1.2,
       "bg_color": [
-        255,
-        255,
-        255
+        38,
+        162,
+        105
       ]
     }
   }

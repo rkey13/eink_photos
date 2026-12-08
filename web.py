@@ -16,6 +16,7 @@ from processor import (
     BASE_DIR,
     PHOTO_DIR,
     VALID_EXTS,
+    VALID_ORIENTATIONS,
     load_settings,
     save_settings,
     prepare_image,
@@ -63,7 +64,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .orig-wrap { position: relative; display: inline-block; max-width: 100%; background: #000; border-radius: 6px; overflow: hidden; }
   .orig-wrap img { display: block; max-width: 100%; max-height: 360px; }
   .crop-box { position: absolute; border: 2px dashed #facc15; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.52); pointer-events: none; }
-  .eink-img { width: 100%; max-width: 640px; aspect-ratio: 5 / 3; object-fit: contain; border-radius: 6px; border: 4px solid #e5e7eb; background: #fff; display: block; }
+  .eink-img { max-width: 100%; max-height: 380px; border-radius: 6px; border: 4px solid #e5e7eb; background: #fff; display: block; margin: 0 auto; }
   .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; }
   .control-group { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.86rem; }
   .control-group label { display: flex; justify-content: space-between; color: var(--muted); }
@@ -74,9 +75,17 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>Inky Impression 7.3" Studio (800×480 Spectra 6)</h1>
+  <h1>Inky Impression 7.3" Studio (Spectra 6)</h1>
   <div class="global-bar">
-    <label>Change every <input type="number" id="intervalInput" min="5" style="width:85px"> sec</label>
+    <label>Orientation
+      <select id="orientationInput" onchange="onOrientationChange()">
+        <option value="horizontal">Horizontal (800×480)</option>
+        <option value="horizontal_flipped">Horizontal Flipped (180°)</option>
+        <option value="vertical">Vertical (480×800)</option>
+        <option value="vertical_flipped">Vertical Flipped (480×800)</option>
+      </select>
+    </label>
+    <label>Change every <input type="number" id="intervalInput" min="5" style="width:80px"> sec</label>
     <label><input type="checkbox" id="shuffleInput"> Shuffle</label>
     <button class="secondary" onclick="saveGlobal()">Save Slideshow</button>
   </div>
@@ -104,7 +113,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <h3><span>Simulated Spectra 6 E-Ink (800×480)</span><span>6-Color Dither Preview</span></h3>
+        <h3><span>Simulated Spectra 6 E-Ink</span><span id="simDims">800×480</span></h3>
         <img class="eink-img" id="simImg">
       </div>
     </div>
@@ -115,7 +124,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <div class="control-group">
           <label><span>Scaling / Fit Mode</span></label>
           <select id="fitMode" onchange="onControlChange()">
-            <option value="crop">Crop to Fill (800×480)</option>
+            <option value="crop">Crop to Fill</option>
             <option value="blur_fill">Shrink to Fit (Blend Background)</option>
             <option value="contain">Shrink to Fit (Solid Letterbox)</option>
             <option value="stretch">Stretch to Fill</option>
@@ -189,14 +198,20 @@ function hexToRgb(hex) {
   const n = parseInt(hex.slice(1), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
+function isVertical() {
+  const o = document.getElementById('orientationInput').value;
+  return o === 'vertical' || o === 'vertical_flipped';
+}
 
 async function init() {
   const res = await fetch('/api/state');
   const data = await res.json();
   state.settings = data.settings;
   state.photos = data.photos;
+  document.getElementById('orientationInput').value = state.settings.slideshow.orientation || 'horizontal';
   document.getElementById('intervalInput').value = state.settings.slideshow.interval_seconds;
   document.getElementById('shuffleInput').checked = state.settings.slideshow.shuffle;
+  document.getElementById('simDims').textContent = isVertical() ? '480×800' : '800×480';
   renderSidebar();
   if (state.photos.length > 0) {
     const keep = state.current && state.photos.includes(state.current) ? state.current : state.photos[0];
@@ -280,7 +295,7 @@ function updateCropOverlay() {
     return;
   }
   box.style.display = 'block';
-  const targetRatio = 800 / 480;
+  const targetRatio = isVertical() ? (480 / 800) : (800 / 480);
   const imgRatio = img.naturalWidth / img.naturalHeight;
   let boxW, boxH;
   if (imgRatio > targetRatio) {
@@ -298,6 +313,12 @@ function updateCropOverlay() {
   box.style.top = `${(dispH - boxH) * cy}px`;
 }
 
+function onOrientationChange() {
+  document.getElementById('simDims').textContent = isVertical() ? '480×800' : '800×480';
+  updateCropOverlay();
+  refreshSimulation();
+}
+
 function onControlChange() {
   syncLabels();
   updateCropOverlay();
@@ -309,6 +330,7 @@ function refreshSimulation() {
   if (!state.current) return;
   const p = currentFormParams();
   const qs = new URLSearchParams({
+    orientation: document.getElementById('orientationInput').value,
     fit_mode: p.fit_mode,
     cx: p.centering[0],
     cy: p.centering[1],
@@ -346,20 +368,22 @@ async function resetCurrentPhoto() {
 
 async function pushNow() {
   if (!state.current) return;
+  await saveGlobal(true);
   await saveCurrentPhoto();
   const res = await fetch(`/api/show/${encodeURIComponent(state.current)}`, { method: 'POST' });
   if (res.ok) toast(`Displaying ${state.current} on e-ink screen (~25s)...`);
 }
 
-async function saveGlobal() {
+async function saveGlobal(silent = false) {
   const interval = Math.max(5, parseInt(document.getElementById('intervalInput').value || '3600', 10));
   const shuffle = document.getElementById('shuffleInput').checked;
+  const orientation = document.getElementById('orientationInput').value;
   const res = await fetch('/api/slideshow', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ interval_seconds: interval, shuffle })
+    body: JSON.stringify({ interval_seconds: interval, shuffle, orientation })
   });
-  if (res.ok) toast(`Slideshow interval updated to ${interval}s`);
+  if (res.ok && !silent) toast(`Saved slideshow settings (${orientation}, ${interval}s)`);
 }
 
 async function uploadFiles(files) {
@@ -435,6 +459,9 @@ def api_simulate(filename):
     path = safe_photo_path(filename)
     bg_raw = request.args.get("bg", "255,255,255").split(",")
     bg_color = [int(x) for x in bg_raw[:3]] if len(bg_raw) >= 3 else [255, 255, 255]
+    orientation = request.args.get("orientation", "horizontal")
+    if orientation not in VALID_ORIENTATIONS:
+        orientation = "horizontal"
     params = {
         "fit_mode": request.args.get("fit_mode", "crop"),
         "centering": [float(request.args.get("cx", 0.5)), float(request.args.get("cy", 0.5))],
@@ -444,7 +471,7 @@ def api_simulate(filename):
         "contrast": float(request.args.get("contrast", 1.08)),
         "bg_color": bg_color,
     }
-    prepared = prepare_image(path, params)
+    prepared = prepare_image(path, params, orientation=orientation)
     simulated = simulate_spectra6(prepared, params["saturation"])
     buf = io.BytesIO()
     simulated.save(buf, format="PNG")
@@ -479,6 +506,9 @@ def api_slideshow():
     settings = load_settings()
     settings["slideshow"]["interval_seconds"] = max(5, int(body.get("interval_seconds", 3600)))
     settings["slideshow"]["shuffle"] = bool(body.get("shuffle", True))
+    orientation = body.get("orientation", "horizontal")
+    if orientation in VALID_ORIENTATIONS:
+        settings["slideshow"]["orientation"] = orientation
     save_settings(settings)
     return jsonify({"ok": True})
 

@@ -29,10 +29,12 @@ PHOTO_DIR = BASE_DIR / "photos"
 SETTINGS_FILE = BASE_DIR / "settings.json"
 WIDTH, HEIGHT = 800, 480
 VALID_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".svg"}
+VALID_ORIENTATIONS = {"horizontal", "horizontal_flipped", "vertical", "vertical_flipped"}
 
 FALLBACK_SLIDESHOW = {
     "interval_seconds": 3600,
     "shuffle": True,
+    "orientation": "horizontal",
 }
 
 FALLBACK_DEFAULTS = {
@@ -55,8 +57,11 @@ def load_settings() -> dict:
     try:
         with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
+        slideshow = {**FALLBACK_SLIDESHOW, **data.get("slideshow", {})}
+        if slideshow.get("orientation") not in VALID_ORIENTATIONS:
+            slideshow["orientation"] = "horizontal"
         return {
-            "slideshow": {**FALLBACK_SLIDESHOW, **data.get("slideshow", {})},
+            "slideshow": slideshow,
             "defaults": {**FALLBACK_DEFAULTS, **data.get("defaults", {})},
             "overrides": data.get("overrides", {}),
         }
@@ -76,62 +81,76 @@ def save_settings(data: dict):
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(ordered, f, indent=2)
 
+def get_logical_size(orientation: str) -> tuple[int, int]:
+    if orientation in ("vertical", "vertical_flipped"):
+        return (HEIGHT, WIDTH)  # (480, 800)
+    return (WIDTH, HEIGHT)      # (800, 480)
+
+def rotate_for_display(img: Image.Image, orientation: str) -> Image.Image:
+    """Rotate logical canvas back to physical 800x480 panel buffer."""
+    if orientation == "horizontal_flipped":
+        return img.rotate(180)
+    if orientation == "vertical":
+        return img.rotate(90, expand=True)
+    if orientation == "vertical_flipped":
+        return img.rotate(270, expand=True)
+    return img
+
 def get_photo_params(filename: str, settings: dict | None = None) -> dict:
     settings = settings or load_settings()
     override = settings["overrides"].get(filename, {})
     return {**settings["defaults"], **override}
 
-def _build_feathered_mask(fw: int, fh: int, feather: int = 16) -> Image.Image:
-    """Create an alpha mask that softens only the edges meeting padded borders."""
+def _build_feathered_mask(fw: int, fh: int, target_w: int, target_h: int, feather: int = 16) -> Image.Image:
     mask = Image.new("L", (fw, fh), 255)
     draw = ImageDraw.Draw(mask)
-    if fw < WIDTH:
-        # Portrait/narrow image: feather left and right seams
+    if fw < target_w:
         for i in range(feather):
             alpha = int(255 * ((i + 1) / feather))
             draw.line([(i, 0), (i, fh - 1)], fill=alpha)
             draw.line([(fw - 1 - i, 0), (fw - 1 - i, fh - 1)], fill=alpha)
-    if fh < HEIGHT:
-        # Panorama/short image: feather top and bottom seams
+    if fh < target_h:
         for i in range(feather):
             alpha = int(255 * ((i + 1) / feather))
             draw.line([(0, i), (fw - 1, i)], fill=alpha)
             draw.line([(0, fh - 1 - i), (fw - 1, fh - 1 - i)], fill=alpha)
     return mask
 
-def _compose_blur_fill(img: Image.Image, centering: tuple[float, float]) -> Image.Image:
-    """Fill surrounding space with a blurred extension of the image and soft seam."""
+def _compose_blur_fill(img: Image.Image, target_size: tuple[int, int], centering: tuple[float, float]) -> Image.Image:
+    target_w, target_h = target_size
     bg = ImageOps.fit(
         img,
-        (WIDTH, HEIGHT),
+        target_size,
         method=Image.Resampling.LANCZOS,
         centering=centering,
     )
     bg = bg.filter(ImageFilter.GaussianBlur(radius=28))
     bg = ImageEnhance.Contrast(bg).enhance(0.88)
 
-    fitted = ImageOps.contain(img, (WIDTH, HEIGHT), method=Image.Resampling.LANCZOS)
-    x = (WIDTH - fitted.width) // 2
-    y = (HEIGHT - fitted.height) // 2
+    fitted = ImageOps.contain(img, target_size, method=Image.Resampling.LANCZOS)
+    x = (target_w - fitted.width) // 2
+    y = (target_h - fitted.height) // 2
 
-    mask = _build_feathered_mask(fitted.width, fitted.height, feather=16)
+    mask = _build_feathered_mask(fitted.width, fitted.height, target_w, target_h, feather=16)
     bg.paste(fitted, (x, y), mask)
     return bg
 
-def prepare_image(path: Path, params: dict) -> Image.Image:
+def prepare_image(path: Path, params: dict, orientation: str = "horizontal") -> Image.Image:
     bg = tuple(int(c) for c in params.get("bg_color", [255, 255, 255])[:3])
+    target_size = get_logical_size(orientation)
+    target_w, target_h = target_size
 
     if path.suffix.lower() == ".svg":
         png_bytes = cairosvg.svg2png(
             url=str(path),
-            output_width=WIDTH,
-            output_height=HEIGHT,
+            output_width=target_w,
+            output_height=target_h,
         )
         with Image.open(io.BytesIO(png_bytes)) as rendered:
             rendered = rendered.convert("RGBA")
-            canvas = Image.new("RGBA", (WIDTH, HEIGHT), (*bg, 255))
-            x = (WIDTH - rendered.width) // 2
-            y = (HEIGHT - rendered.height) // 2
+            canvas = Image.new("RGBA", target_size, (*bg, 255))
+            x = (target_w - rendered.width) // 2
+            y = (target_h - rendered.height) // 2
             canvas.paste(rendered, (x, y), rendered)
             return canvas.convert("RGB")
 
@@ -142,20 +161,20 @@ def prepare_image(path: Path, params: dict) -> Image.Image:
         centering = (float(cx), float(cy))
 
         if mode == "blur_fill":
-            img = _compose_blur_fill(img, centering)
+            img = _compose_blur_fill(img, target_size, centering)
         elif mode == "contain":
-            fitted = ImageOps.contain(img, (WIDTH, HEIGHT), method=Image.Resampling.LANCZOS)
-            canvas = Image.new("RGB", (WIDTH, HEIGHT), bg)
-            x = (WIDTH - fitted.width) // 2
-            y = (HEIGHT - fitted.height) // 2
+            fitted = ImageOps.contain(img, target_size, method=Image.Resampling.LANCZOS)
+            canvas = Image.new("RGB", target_size, bg)
+            x = (target_w - fitted.width) // 2
+            y = (target_h - fitted.height) // 2
             canvas.paste(fitted, (x, y))
             img = canvas
         elif mode == "stretch":
-            img = img.resize((WIDTH, HEIGHT), resample=Image.Resampling.LANCZOS)
+            img = img.resize(target_size, resample=Image.Resampling.LANCZOS)
         else:
             img = ImageOps.fit(
                 img,
-                (WIDTH, HEIGHT),
+                target_size,
                 method=Image.Resampling.LANCZOS,
                 centering=centering,
             )

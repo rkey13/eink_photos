@@ -14,6 +14,7 @@ from processor import (
     load_settings,
     get_photo_params,
     prepare_image,
+    rotate_for_display,
 )
 
 TRIGGER_FILE = BASE_DIR / ".show_now"
@@ -132,14 +133,15 @@ def main():
         current_photo = photos[idx % len(photos)]
         params = get_photo_params(current_photo.name, settings)
         interval = max(5, int(settings["slideshow"]["interval_seconds"]))
+        orientation = settings["slideshow"].get("orientation", "horizontal")
 
         print(
             f"Displaying [{idx % len(photos) + 1}/{len(photos)}]: {current_photo.name} "
-            f"(interval={interval}s, fit={params['fit_mode']}, sat={params['saturation']}, "
-            f"boost={params['color_boost']}, contrast={params['contrast']})"
+            f"(orient={orientation}, interval={interval}s, fit={params['fit_mode']}, sat={params['saturation']})"
         )
-        img = prepare_image(current_photo, params)
-        show_image(img, params["saturation"])
+        img = prepare_image(current_photo, params, orientation=orientation)
+        physical_img = rotate_for_display(img, orientation)
+        show_image(physical_img, params["saturation"])
 
         while True:
             settings = load_settings()

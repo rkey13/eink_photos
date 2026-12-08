@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import io
 import json
+import time
 from pathlib import Path
 import markdown
+import qrcode
 from flask import (
     Flask,
     request,
@@ -42,7 +44,136 @@ DOC_PAGES = [
 ]
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 * 1024
+
+DROP_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Send Photos to Frame — Inky Impression 7.3"</title>
+<style>
+  :root { --bg: #121417; --panel: #1b1f24; --border: #2c323b; --text: #e6edf3; --muted: #8b949e; --accent: #3b82f6; --green: #22c55e; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 1rem 1.2rem; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  header h1 { margin: 0; font-size: 1.08rem; }
+  header a { color: #93c5fd; text-decoration: none; font-size: 0.86rem; font-weight: 600; }
+  .wrap { width: 100%; max-width: 520px; margin: 0 auto; padding: 1.25rem; display: flex; flex-direction: column; gap: 1.1rem; flex: 1; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 1.2rem; display: flex; flex-direction: column; gap: 1rem; }
+  .drop-zone { border: 2px dashed #3b82f6; background: rgba(59, 130, 246, 0.08); border-radius: 12px; padding: 1.8rem 1rem; text-align: center; cursor: pointer; }
+  .drop-zone strong { display: block; font-size: 1.08rem; margin-bottom: 0.35rem; }
+  .drop-zone span { font-size: 0.84rem; color: var(--muted); }
+  .thumb-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; }
+  .thumb-grid img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); background: #000; }
+  label.field { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.88rem; color: var(--muted); }
+  select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem 0.75rem; font-size: 0.96rem; }
+  label.check-row { display: flex; align-items: center; gap: 0.6rem; font-size: 0.92rem; cursor: pointer; padding: 0.3rem 0; }
+  label.check-row input { width: 18px; height: 18px; }
+  button.send-btn { background: var(--green); color: #062110; border: none; border-radius: 10px; padding: 0.9rem 1rem; font-size: 1.02rem; font-weight: 700; cursor: pointer; width: 100%; }
+  button.send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .status-box { padding: 0.85rem 1rem; border-radius: 10px; font-size: 0.9rem; display: none; }
+  .status-box.ok { display: block; background: rgba(34,197,94,0.16); border: 1px solid rgba(34,197,94,0.45); color: #86efac; }
+  .status-box.err { display: block; background: rgba(239,68,68,0.16); border: 1px solid rgba(239,68,68,0.45); color: #fca5a5; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Send Photos to Picture Frame</h1>
+  <a href="/now">Now Playing &rarr;</a>
+</header>
+
+<div class="wrap">
+  <div class="card">
+    <input type="file" id="mobileFiles" multiple accept="image/*,.svg" style="display:none" onchange="onFilesPicked(this.files)">
+    <div class="drop-zone" onclick="document.getElementById('mobileFiles').click()">
+      <strong>Tap to Choose Photos</strong>
+      <span>Pick one or more photos from your camera roll</span>
+    </div>
+
+    <div class="thumb-grid" id="thumbGrid" style="display:none"></div>
+
+    <label class="field">
+      <span>Add to Slideshow</span>
+      <select id="dropShowSelect">
+        {% for name in show_names %}
+          <option value="{{ name }}" {{ 'selected' if name == default_show else '' }}>{{ name }}</option>
+        {% endfor %}
+        <option value="">Library Only (Unassigned)</option>
+      </select>
+    </label>
+
+    <label class="check-row">
+      <input type="checkbox" id="showNowCheck" checked>
+      <span>Display first photo on frame right away</span>
+    </label>
+
+    <button class="send-btn" id="uploadBtn" disabled onclick="sendPhotos()">Select Photos First</button>
+    <div class="status-box" id="statusBox"></div>
+  </div>
+</div>
+
+<script>
+let pickedFiles = [];
+
+function onFilesPicked(fileList) {
+  pickedFiles = [...fileList];
+  const grid = document.getElementById('thumbGrid');
+  const btn = document.getElementById('uploadBtn');
+  grid.innerHTML = '';
+
+  if (!pickedFiles.length) {
+    grid.style.display = 'none';
+    btn.disabled = true;
+    btn.textContent = 'Select Photos First';
+    return;
+  }
+
+  grid.style.display = 'grid';
+  for (const f of pickedFiles.slice(0, 9)) {
+    const img = document.createElement('img');
+    img.src = URL.createObjectURL(f);
+    grid.appendChild(img);
+  }
+  btn.disabled = false;
+  btn.textContent = `Send ${pickedFiles.length} Photo${pickedFiles.length > 1 ? 's' : ''} to Frame`;
+}
+
+async function sendPhotos() {
+  if (!pickedFiles.length) return;
+  const btn = document.getElementById('uploadBtn');
+  const box = document.getElementById('statusBox');
+  btn.disabled = true;
+  btn.textContent = 'Uploading...';
+  box.className = 'status-box';
+
+  const form = new FormData();
+  for (const f of pickedFiles) form.append('files', f);
+  const targetShow = document.getElementById('dropShowSelect').value;
+  if (targetShow) form.append('target_slideshow', targetShow);
+  if (document.getElementById('showNowCheck').checked) form.append('show_now', '1');
+
+  try {
+    const res = await fetch('/api/upload', { method: 'POST', body: form });
+    if (!res.ok) throw new Error('Upload failed');
+    const data = await res.json();
+    box.className = 'status-box ok';
+    box.textContent = `Sent ${data.uploaded.length} photo(s) to the frame!${data.shown_now ? ' Refreshing e-ink display (~25s)...' : ''}`;
+    pickedFiles = [];
+    document.getElementById('mobileFiles').value = '';
+    document.getElementById('thumbGrid').style.display = 'none';
+    btn.textContent = 'Select More Photos';
+  } catch (err) {
+    box.className = 'status-box err';
+    box.textContent = 'Could not upload photos. Check Wi-Fi connection and try again.';
+    btn.disabled = false;
+    btn.textContent = 'Retry Upload';
+  }
+}
+</script>
+</body>
+</html>
+"""
 
 DOCS_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -86,6 +217,7 @@ DOCS_TEMPLATE = """<!DOCTYPE html>
 <header>
   <h1>Inky Impression 7.3" Documentation</h1>
   <div class="nav-links">
+    <a class="btn secondary" href="/drop">Phone Upload</a>
     <a class="btn secondary" href="/now">Now on Display</a>
     <a class="btn" href="/">Back to Studio</a>
   </div>
@@ -122,7 +254,7 @@ NOW_TEMPLATE = """<!DOCTYPE html>
   body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
   header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.9rem; padding: 0.9rem 1.4rem; background: var(--panel); border-bottom: 1px solid var(--border); }
   header h1 { margin: 0; font-size: 1.15rem; }
-  .nav-links { display: flex; gap: 0.65rem; align-items: center; }
+  .nav-links { display: flex; flex-wrap: wrap; gap: 0.65rem; align-items: center; }
   a.btn, button { background: var(--accent); color: #fff; text-decoration: none; border: none; border-radius: 6px; padding: 0.48rem 0.9rem; font-weight: 600; cursor: pointer; font-size: 0.88rem; display: inline-block; }
   a.btn:hover, button:hover { filter: brightness(1.1); }
   a.btn.secondary, button.secondary { background: #2c323b; }
@@ -147,6 +279,9 @@ NOW_TEMPLATE = """<!DOCTYPE html>
   .orig-img { max-width: 100%; max-height: 500px; border-radius: 6px; background: #000; }
   .remote-bar { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.2rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
   .remote-group { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.72); display: none; align-items: center; justify-content: center; z-index: 40; padding: 1rem; }
+  .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; width: 100%; max-width: 400px; padding: 1.25rem; text-align: center; }
+  .modal h2 { margin: 0 0 0.7rem 0; font-size: 1.05rem; display: flex; justify-content: space-between; align-items: center; }
   .toast { position: fixed; bottom: 1.2rem; right: 1.2rem; background: #1f2937; border: 1px solid var(--accent); padding: 0.65rem 1rem; border-radius: 8px; font-size: 0.88rem; display: none; z-index: 50; }
 </style>
 </head>
@@ -154,6 +289,7 @@ NOW_TEMPLATE = """<!DOCTYPE html>
 <header>
   <h1>Now on Display — Inky Impression 7.3"</h1>
   <div class="nav-links">
+    <button class="secondary" onclick="openQrModal()">Phone Upload / QR</button>
     <a class="btn secondary" href="/docs">Docs</a>
     <a class="btn secondary" id="editLink" href="/">Edit in Studio</a>
     <a class="btn" href="/">Back to Studio</a>
@@ -212,11 +348,32 @@ NOW_TEMPLATE = """<!DOCTYPE html>
   </div>
 </div>
 
+<!-- QR Code Modal -->
+<div class="modal-backdrop" id="qrModal" onclick="if(event.target===this)this.style.display='none'">
+  <div class="modal">
+    <h2>
+      <span>Phone Guest Drop</span>
+      <button class="secondary" style="padding:0.28rem 0.6rem; font-size:0.8rem;" onclick="document.getElementById('qrModal').style.display='none'">Close</button>
+    </h2>
+    <p style="font-size:0.85rem; color:var(--muted); margin-top:0;">Scan with your phone camera on the same Wi-Fi to upload photos straight to the frame:</p>
+    <img src="/api/qr/drop.png" alt="QR Code for Phone Upload" style="width:230px; height:230px; border-radius:10px; background:#fff; padding:8px; margin:0.4rem auto; display:block;">
+    <p style="margin:0.6rem 0 0.8rem 0;"><a href="/drop" style="color:#93c5fd; font-weight:600;" id="dropUrlText"></a></p>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
 let lastTs = null;
 let cachedSettings = null;
+
+function openQrModal() {
+  const url = `${window.location.origin}/drop`;
+  const link = document.getElementById('dropUrlText');
+  link.href = url;
+  link.textContent = url;
+  document.getElementById('qrModal').style.display = 'flex';
+}
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -372,8 +529,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .show-manager { background: #15181d; border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem; display: flex; flex-direction: column; gap: 0.5rem; }
   .show-manager-row { display: flex; gap: 0.4rem; align-items: center; }
   .show-manager-row select { flex: 1; min-width: 0; }
-  .upload-box { border: 1px dashed var(--border); border-radius: 8px; padding: 0.65rem; text-align: center; }
-  .photo-list { display: flex; flex-direction: column; gap: 0.4rem; overflow-y: auto; max-height: 64vh; }
+  .upload-box { border: 1px dashed var(--border); border-radius: 8px; padding: 0.65rem; text-align: center; display: flex; flex-direction: column; gap: 0.45rem; }
+  .photo-list { display: flex; flex-direction: column; gap: 0.4rem; overflow-y: auto; max-height: 62vh; }
   .photo-item { display: flex; align-items: center; gap: 0.55rem; padding: 0.42rem; border-radius: 6px; cursor: pointer; border: 1px solid transparent; }
   .photo-item:hover { background: #232830; }
   .photo-item.active { background: #232c3d; border-color: var(--accent); }
@@ -417,6 +574,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   </h1>
   <div class="global-bar">
     <a class="btn secondary" href="/now">Now on Display</a>
+    <button class="secondary" onclick="openQrModal()">Phone QR</button>
     <a class="btn secondary" href="/docs">Docs</a>
     <label>Active Slideshow
       <select id="activeShowSelect"></select>
@@ -453,6 +611,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     <div class="upload-box">
       <input type="file" id="fileUpload" multiple accept=".jpg,.jpeg,.png,.webp,.bmp,.svg" style="display:none" onchange="uploadFiles(this.files)">
       <button style="width:100%" onclick="document.getElementById('fileUpload').click()">+ Upload Photos / SVGs</button>
+      <button class="secondary small" style="width:100%" onclick="openQrModal()">Upload from Phone (QR Code)</button>
     </div>
     <div class="photo-list" id="photoList"></div>
   </aside>
@@ -559,6 +718,19 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   </main>
 </div>
 
+<!-- QR Code Modal -->
+<div class="modal-backdrop" id="qrModal" onclick="if(event.target===this)this.style.display='none'">
+  <div class="modal" style="max-width:400px; text-align:center;">
+    <h2>
+      <span>Phone Guest Drop</span>
+      <button class="secondary small" onclick="document.getElementById('qrModal').style.display='none'">Close</button>
+    </h2>
+    <p style="font-size:0.85rem; color:var(--muted); margin-top:0;">Scan with your phone camera on the same Wi-Fi to upload photos straight to the frame:</p>
+    <img src="/api/qr/drop.png" alt="QR Code for Phone Upload" style="width:230px; height:230px; border-radius:10px; background:#fff; padding:8px; margin:0.4rem auto; display:block;">
+    <p style="margin:0.6rem 0 0.8rem 0;"><a href="/drop" style="color:#93c5fd; font-weight:600;" id="dropUrlText"></a></p>
+  </div>
+</div>
+
 <!-- Schedule Modal -->
 <div class="modal-backdrop" id="scheduleModal">
   <div class="modal">
@@ -585,6 +757,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <script>
 const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 let state = { settings: null, photos: [], effectiveShow: 'Default', effectiveReason: 'manual', current: null, timer: null };
+
+function openQrModal() {
+  const url = `${window.location.origin}/drop`;
+  const link = document.getElementById('dropUrlText');
+  link.href = url;
+  link.textContent = url;
+  document.getElementById('qrModal').style.display = 'flex';
+}
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -1067,6 +1247,26 @@ def safe_photo_path(filename: str) -> Path:
 def index():
     return render_template_string(HTML_TEMPLATE)
 
+@app.route("/drop")
+def drop_page():
+    settings = load_settings()
+    show_names = list(settings.get("slideshows", {}).keys())
+    active_show = settings.get("slideshow", {}).get("active_slideshow", "")
+    default_show = active_show if active_show in show_names else (show_names[0] if show_names else "")
+    return render_template_string(DROP_TEMPLATE, show_names=show_names, default_show=default_show)
+
+@app.route("/api/qr/drop.png")
+def api_qr_drop():
+    drop_url = f"{request.url_root.rstrip('/')}/drop"
+    qr = qrcode.QRCode(border=2, box_size=8)
+    qr.add_data(drop_url)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png", max_age=60)
+
 @app.route("/docs")
 @app.route("/docs/<slug>")
 def docs_page(slug: str = "readme"):
@@ -1303,21 +1503,33 @@ def api_slideshow():
 def api_upload():
     PHOTO_DIR.mkdir(parents=True, exist_ok=True)
     target_show = request.form.get("target_slideshow", "").strip()
+    show_now = request.form.get("show_now", "") == "1"
     settings = load_settings()
     uploaded = []
     for f in request.files.getlist("files"):
         if not f.filename:
             continue
-        safe_name = secure_filename(f.filename)
-        if Path(safe_name).suffix.lower() in VALID_EXTS:
-            f.save(PHOTO_DIR / safe_name)
-            uploaded.append(safe_name)
-            if target_show and target_show in settings["slideshows"]:
-                if safe_name not in settings["slideshows"][target_show]:
-                    settings["slideshows"][target_show].append(safe_name)
+        raw_name = secure_filename(f.filename)
+        if not raw_name:
+            raw_name = f"photo_{int(time.time())}.jpg"
+        suffix = Path(raw_name).suffix.lower()
+        if suffix not in VALID_EXTS:
+            continue
+        dest = PHOTO_DIR / raw_name
+        if dest.exists():
+            dest = PHOTO_DIR / f"{Path(raw_name).stem}_{int(time.time())}{suffix}"
+        f.save(dest)
+        uploaded.append(dest.name)
+        if target_show and target_show in settings["slideshows"]:
+            if dest.name not in settings["slideshows"][target_show]:
+                settings["slideshows"][target_show].append(dest.name)
     if uploaded and target_show:
         save_settings(settings)
-    return jsonify({"uploaded": uploaded})
+    shown_now = False
+    if uploaded and show_now:
+        TRIGGER_FILE.write_text(uploaded[0], encoding="utf-8")
+        shown_now = True
+    return jsonify({"uploaded": uploaded, "shown_now": shown_now})
 
 @app.route("/api/delete/<path:filename>", methods=["DELETE"])
 def api_delete(filename):

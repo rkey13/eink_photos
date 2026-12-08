@@ -28,3 +28,9 @@ Open `http://<pi-ip>:5000` from any desktop or phone browser on your local netwo
 
 ## 4. Now on Display (`/now`)
 Click **Now on Display** in the header (or visit `/now`) to see what is currently shown on the physical frame, including the Spectra 6 render, original image, active slideshow name, trigger source (`manual` or `schedule`), playback state (`PLAYING`, `PAUSED`, `CLEARED`), and a direct **Edit in Studio** shortcut.
+
+## 5. Phone Guest Drop & QR Code (`/drop`)
+Click **Phone QR** (in the Studio or Now Playing header) or visit `http://<pi-ip>:5000/drop` on a phone connected to the same Wi-Fi:
+* Scan the generated QR code with any smartphone camera to open the simplified mobile upload page.
+* Pick multiple photos from your phone's camera roll (duplicate filenames from phone cameras like `IMG_1234.JPG` are automatically suffixed with a timestamp so existing files are never overwritten).
+* Choose which slideshow receives the photos and optionally push the first photo onto the frame immediately.

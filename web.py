@@ -116,7 +116,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <label><span>Scaling / Fit Mode</span></label>
           <select id="fitMode" onchange="onControlChange()">
             <option value="crop">Crop to Fill (800×480)</option>
-            <option value="contain">Shrink to Fit (Letterbox)</option>
+            <option value="blur_fill">Shrink to Fit (Blend Background)</option>
+            <option value="contain">Shrink to Fit (Solid Letterbox)</option>
             <option value="stretch">Stretch to Fill</option>
           </select>
         </div>

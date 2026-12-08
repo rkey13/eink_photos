@@ -2,7 +2,7 @@ import io
 import json
 from pathlib import Path
 import cairosvg
-from PIL import Image, ImageOps, ImageEnhance
+from PIL import Image, ImageOps, ImageEnhance, ImageFilter, ImageDraw
 
 try:
     from inky.inky_e673 import SATURATED_PALETTE as INKY_SAT, DESATURATED_PALETTE as INKY_DESAT
@@ -81,6 +81,43 @@ def get_photo_params(filename: str, settings: dict | None = None) -> dict:
     override = settings["overrides"].get(filename, {})
     return {**settings["defaults"], **override}
 
+def _build_feathered_mask(fw: int, fh: int, feather: int = 16) -> Image.Image:
+    """Create an alpha mask that softens only the edges meeting padded borders."""
+    mask = Image.new("L", (fw, fh), 255)
+    draw = ImageDraw.Draw(mask)
+    if fw < WIDTH:
+        # Portrait/narrow image: feather left and right seams
+        for i in range(feather):
+            alpha = int(255 * ((i + 1) / feather))
+            draw.line([(i, 0), (i, fh - 1)], fill=alpha)
+            draw.line([(fw - 1 - i, 0), (fw - 1 - i, fh - 1)], fill=alpha)
+    if fh < HEIGHT:
+        # Panorama/short image: feather top and bottom seams
+        for i in range(feather):
+            alpha = int(255 * ((i + 1) / feather))
+            draw.line([(0, i), (fw - 1, i)], fill=alpha)
+            draw.line([(0, fh - 1 - i), (fw - 1, fh - 1 - i)], fill=alpha)
+    return mask
+
+def _compose_blur_fill(img: Image.Image, centering: tuple[float, float]) -> Image.Image:
+    """Fill surrounding space with a blurred extension of the image and soft seam."""
+    bg = ImageOps.fit(
+        img,
+        (WIDTH, HEIGHT),
+        method=Image.Resampling.LANCZOS,
+        centering=centering,
+    )
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=28))
+    bg = ImageEnhance.Contrast(bg).enhance(0.88)
+
+    fitted = ImageOps.contain(img, (WIDTH, HEIGHT), method=Image.Resampling.LANCZOS)
+    x = (WIDTH - fitted.width) // 2
+    y = (HEIGHT - fitted.height) // 2
+
+    mask = _build_feathered_mask(fitted.width, fitted.height, feather=16)
+    bg.paste(fitted, (x, y), mask)
+    return bg
+
 def prepare_image(path: Path, params: dict) -> Image.Image:
     bg = tuple(int(c) for c in params.get("bg_color", [255, 255, 255])[:3])
 
@@ -101,8 +138,12 @@ def prepare_image(path: Path, params: dict) -> Image.Image:
     with Image.open(path) as img:
         img = ImageOps.exif_transpose(img).convert("RGB")
         mode = params.get("fit_mode", "crop")
+        cx, cy = params.get("centering", [0.5, 0.5])[:2]
+        centering = (float(cx), float(cy))
 
-        if mode == "contain":
+        if mode == "blur_fill":
+            img = _compose_blur_fill(img, centering)
+        elif mode == "contain":
             fitted = ImageOps.contain(img, (WIDTH, HEIGHT), method=Image.Resampling.LANCZOS)
             canvas = Image.new("RGB", (WIDTH, HEIGHT), bg)
             x = (WIDTH - fitted.width) // 2
@@ -112,12 +153,11 @@ def prepare_image(path: Path, params: dict) -> Image.Image:
         elif mode == "stretch":
             img = img.resize((WIDTH, HEIGHT), resample=Image.Resampling.LANCZOS)
         else:
-            cx, cy = params.get("centering", [0.5, 0.5])[:2]
             img = ImageOps.fit(
                 img,
                 (WIDTH, HEIGHT),
                 method=Image.Resampling.LANCZOS,
-                centering=(float(cx), float(cy)),
+                centering=centering,
             )
 
         brightness = float(params.get("brightness", 1.0))

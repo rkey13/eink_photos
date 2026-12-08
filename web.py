@@ -117,14 +117,19 @@ NOW_TEMPLATE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Now on Display — Inky Impression 7.3"</title>
 <style>
-  :root { --bg: #121417; --panel: #1b1f24; --border: #2c323b; --text: #e6edf3; --muted: #8b949e; --accent: #3b82f6; --green: #22c55e; --amber: #f59e0b; }
+  :root { --bg: #121417; --panel: #1b1f24; --border: #2c323b; --text: #e6edf3; --muted: #8b949e; --accent: #3b82f6; --green: #22c55e; --amber: #f59e0b; --red: #ef4444; }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
   header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.9rem; padding: 0.9rem 1.4rem; background: var(--panel); border-bottom: 1px solid var(--border); }
   header h1 { margin: 0; font-size: 1.15rem; }
   .nav-links { display: flex; gap: 0.65rem; align-items: center; }
-  a.btn, button { background: var(--accent); color: #fff; text-decoration: none; border: none; border-radius: 6px; padding: 0.45rem 0.85rem; font-weight: 600; cursor: pointer; font-size: 0.86rem; display: inline-block; }
+  a.btn, button { background: var(--accent); color: #fff; text-decoration: none; border: none; border-radius: 6px; padding: 0.48rem 0.9rem; font-weight: 600; cursor: pointer; font-size: 0.88rem; display: inline-block; }
+  a.btn:hover, button:hover { filter: brightness(1.1); }
   a.btn.secondary, button.secondary { background: #2c323b; }
+  button.amber { background: var(--amber); color: #161002; }
+  button.green { background: var(--green); color: #081c0f; }
+  button.red { background: var(--red); }
+  select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.46rem 0.65rem; font-size: 0.88rem; }
   .container { max-width: 1180px; margin: 0 auto; padding: 1.35rem; display: flex; flex-direction: column; gap: 1.25rem; }
   .status-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.2rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
   .meta-grid { display: flex; flex-wrap: wrap; gap: 1.5rem; }
@@ -138,8 +143,11 @@ NOW_TEMPLATE = """<!DOCTYPE html>
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.25rem; }
   .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; text-align: center; }
   .card h3 { margin: 0 0 0.85rem 0; font-size: 0.94rem; color: var(--muted); text-align: left; }
-  .frame-img { max-width: 100%; max-height: 520px; border-radius: 6px; border: 6px solid #e5e7eb; background: #fff; box-shadow: 0 12px 30px rgba(0,0,0,0.45); }
-  .orig-img { max-width: 100%; max-height: 520px; border-radius: 6px; background: #000; }
+  .frame-img { max-width: 100%; max-height: 500px; border-radius: 6px; border: 6px solid #e5e7eb; background: #fff; box-shadow: 0 12px 30px rgba(0,0,0,0.45); }
+  .orig-img { max-width: 100%; max-height: 500px; border-radius: 6px; background: #000; }
+  .remote-bar { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.2rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
+  .remote-group { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+  .toast { position: fixed; bottom: 1.2rem; right: 1.2rem; background: #1f2937; border: 1px solid var(--accent); padding: 0.65rem 1rem; border-radius: 8px; font-size: 0.88rem; display: none; z-index: 50; }
 </style>
 </head>
 <body>
@@ -187,10 +195,94 @@ NOW_TEMPLATE = """<!DOCTYPE html>
       <img class="orig-img" id="origNowImg" alt="Original Photo">
     </div>
   </div>
+
+  <div class="remote-bar">
+    <div class="remote-group">
+      <button class="secondary" onclick="sendControl('prev')">&#9664; Previous</button>
+      <button class="amber" id="pauseBtn" onclick="sendControl('pause_toggle')">Pause</button>
+      <button onclick="sendControl('next')">Next &#9654;</button>
+      <button class="red" onclick="sendControl('clear')">Clear Screen</button>
+    </div>
+
+    <div class="remote-group">
+      <label for="nowShowSelect" style="font-size:0.88rem; color:var(--muted);">Active Slideshow:</label>
+      <select id="nowShowSelect"></select>
+      <button class="green" onclick="switchSlideshow()">Switch Slideshow</button>
+    </div>
+  </div>
 </div>
+
+<div class="toast" id="toast"></div>
 
 <script>
 let lastTs = null;
+let cachedSettings = null;
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.style.display = 'none', 2800);
+}
+
+async function loadSlideshowOptions() {
+  try {
+    const res = await fetch('/api/state');
+    const data = await res.json();
+    cachedSettings = data.settings;
+    const sel = document.getElementById('nowShowSelect');
+    const prevVal = sel.value;
+    sel.innerHTML = '';
+    const shows = data.settings.slideshows || {};
+    for (const name of Object.keys(shows)) {
+      const count = (shows[name] || []).length;
+      sel.add(new Option(`${name} (${count})`, name));
+    }
+    sel.add(new Option(`All Library Photos (${data.photos.length})`, '__all__'));
+    sel.value = prevVal || data.settings.slideshow.active_slideshow || '__all__';
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+async function sendControl(cmd) {
+  const res = await fetch(`/api/control/${encodeURIComponent(cmd)}`, { method: 'POST' });
+  if (res.ok) {
+    const labels = {
+      next: 'Advancing to next photo (~25s e-ink refresh)...',
+      prev: 'Going to previous photo (~25s e-ink refresh)...',
+      pause_toggle: 'Toggling pause/resume...',
+      clear: 'Clearing display to white (~25s)...'
+    };
+    toast(labels[cmd] || 'Command sent');
+    setTimeout(pollCurrent, 1200);
+  }
+}
+
+async function switchSlideshow() {
+  if (!cachedSettings) await loadSlideshowOptions();
+  const sel = document.getElementById('nowShowSelect');
+  const active_slideshow = sel.value;
+  const s = cachedSettings.slideshow;
+  const res = await fetch('/api/slideshow', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      interval_seconds: s.interval_seconds,
+      shuffle: s.shuffle,
+      orientation: s.orientation,
+      active_slideshow,
+      switch_now: true
+    })
+  });
+  if (res.ok) {
+    const label = active_slideshow === '__all__' ? 'All Library Photos' : active_slideshow;
+    toast(`Switched slideshow to "${label}" (~25s refresh)...`);
+    await loadSlideshowOptions();
+    setTimeout(pollCurrent, 1200);
+  }
+}
 
 async function pollCurrent() {
   try {
@@ -201,6 +293,15 @@ async function pollCurrent() {
     const badge = document.getElementById('curStatus');
     badge.textContent = status.toUpperCase();
     badge.className = 'badge ' + status;
+
+    const pauseBtn = document.getElementById('pauseBtn');
+    if (status === 'paused' || status === 'cleared') {
+      pauseBtn.textContent = 'Resume';
+      pauseBtn.className = 'green';
+    } else {
+      pauseBtn.textContent = 'Pause';
+      pauseBtn.className = 'amber';
+    }
 
     const fname = data.filename;
     document.getElementById('curFile').textContent = fname || (status === 'cleared' ? 'Screen Cleared (White)' : 'Waiting for frame...');
@@ -235,8 +336,9 @@ async function pollCurrent() {
   }
 }
 
+loadSlideshowOptions();
 pollCurrent();
-setInterval(pollCurrent, 5000);
+setInterval(pollCurrent, 4000);
 </script>
 </body>
 </html>
@@ -987,6 +1089,13 @@ def docs_page(slug: str = "readme"):
 @app.route("/now")
 def now_page():
     return render_template_string(NOW_TEMPLATE)
+
+@app.route("/api/control/<cmd>", methods=["POST"])
+def api_control(cmd: str):
+    if cmd not in {"next", "prev", "pause_toggle", "clear"}:
+        abort(400)
+    TRIGGER_FILE.write_text(f"cmd:{cmd}", encoding="utf-8")
+    return jsonify({"ok": True})
 
 @app.route("/api/current")
 def api_current():

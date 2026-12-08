@@ -223,7 +223,12 @@ def load_source_image(path: Path, target_w: int, target_h: int, bg_color: tuple[
     if path.suffix.lower() == ".svg":
         return rasterize_svg(path, target_w, target_h, bg_color)
     with Image.open(path) as img:
-        return ImageOps.exif_transpose(img).convert("RGB")
+        if img.format == "JPEG":
+            img.draft("RGB", (max(target_w, target_h) * 2, max(target_w, target_h) * 2))
+        img = ImageOps.exif_transpose(img)
+        if max(img.size) > 1600:
+            img.thumbnail((1600, 1600), Image.Resampling.BILINEAR)
+        return img.convert("RGB")
 
 def fit_blur_background(img: Image.Image, target_w: int, target_h: int, centering: tuple[float, float]) -> Image.Image:
     bg = ImageOps.fit(img, (target_w, target_h), Image.Resampling.LANCZOS, centering=centering)

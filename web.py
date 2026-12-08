@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import io
 import json
+import threading
 import time
 from pathlib import Path
 import markdown
@@ -1420,6 +1421,7 @@ def api_state():
     })
 
 THUMB_DIR = BASE_DIR / ".thumbs"
+RENDER_LOCK = threading.Lock()
 
 @app.route("/thumb/<path:filename>")
 def serve_thumb(filename):
@@ -1429,7 +1431,9 @@ def serve_thumb(filename):
     THUMB_DIR.mkdir(parents=True, exist_ok=True)
     thumb_path = THUMB_DIR / f"{path.name}.jpg"
     if not thumb_path.exists() or thumb_path.stat().st_mtime < path.stat().st_mtime:
-        with Image.open(path) as img:
+        with RENDER_LOCK, Image.open(path) as img:
+            if img.format == "JPEG":
+                img.draft("RGB", (320, 320))
             img = ImageOps.exif_transpose(img).convert("RGB")
             img.thumbnail((160, 160), Image.Resampling.BILINEAR)
             tmp_thumb = thumb_path.with_suffix(".tmp.jpg")
@@ -1440,25 +1444,42 @@ def serve_thumb(filename):
 @app.route("/photos/<path:filename>")
 def serve_photo(filename):
     path = safe_photo_path(filename)
-    rotate = int(request.args.get("rotate", 0)) % 360
+    try:
+        rotate = int(request.args.get("rotate", 0)) % 360
+    except ValueError:
+        rotate = 0
     flip_h = request.args.get("flip_h", "0") == "1"
     flip_v = request.args.get("flip_v", "0") == "1"
-    if rotate == 0 and not flip_h and not flip_v:
-        return send_from_directory(PHOTO_DIR, path.name, max_age=300)
     transform = {"rotate": rotate, "flip_h": flip_h, "flip_v": flip_v}
-    if path.suffix.lower() != ".svg":
-        with Image.open(path) as img:
-            img = ImageOps.exif_transpose(img).convert("RGB")
-            img = apply_image_transforms(img, transform)
+
+    if path.suffix.lower() == ".svg":
+        if rotate == 0 and not flip_h and not flip_v:
+            return send_from_directory(PHOTO_DIR, path.name)
+        with RENDER_LOCK:
+            rendered = prepare_image(path, {**transform, "bg_color": [255, 255, 255]})
             buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=85)
+            rendered.save(buf, format="PNG")
             buf.seek(0)
-            return send_file(buf, mimetype="image/jpeg")
-    rendered = prepare_image(path, {**transform, "bg_color": [255, 255, 255]})
-    buf = io.BytesIO()
-    rendered.save(buf, format="PNG")
-    buf.seek(0)
-    return send_file(buf, mimetype="image/png")
+        return send_file(buf, mimetype="image/png")
+
+    THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    cache_key = f"{path.stem}_r{rotate}_h{int(flip_h)}_v{int(flip_v)}.jpg"
+    cached_path = THUMB_DIR / cache_key
+
+    if not cached_path.exists() or cached_path.stat().st_mtime < path.stat().st_mtime:
+        with RENDER_LOCK:
+            if not cached_path.exists() or cached_path.stat().st_mtime < path.stat().st_mtime:
+                with Image.open(path) as img:
+                    if img.format == "JPEG":
+                        img.draft("RGB", (1200, 1200))
+                    img = ImageOps.exif_transpose(img).convert("RGB")
+                    img = apply_image_transforms(img, transform)
+                    img.thumbnail((1000, 1000), Image.Resampling.BILINEAR)
+                    tmp_cached = cached_path.with_suffix(".tmp.jpg")
+                    img.save(tmp_cached, format="JPEG", quality=86)
+                    tmp_cached.replace(cached_path)
+
+    return send_file(cached_path, mimetype="image/jpeg", max_age=300)
 
 @app.route("/download/<path:filename>")
 def download_photo(filename):
@@ -1485,8 +1506,9 @@ def api_simulate(filename):
         "contrast": float(request.args.get("contrast", 1.08)),
         "bg_color": bg_color,
     }
-    prepared = prepare_image(path, params, orientation=orientation)
-    simulated = simulate_spectra6(prepared, params["saturation"])
+    with RENDER_LOCK:
+        prepared = prepare_image(path, params, orientation=orientation)
+        simulated = simulate_spectra6(prepared, params["saturation"])
     buf = io.BytesIO()
     simulated.save(buf, format="PNG")
     buf.seek(0)
@@ -1687,6 +1709,8 @@ def api_rename_photo(filename):
 def api_delete(filename):
     path = safe_photo_path(filename)
     path.unlink(missing_ok=True)
+    for cached in THUMB_DIR.glob(f"{path.stem}_r*.jpg"):
+        cached.unlink(missing_ok=True)
     (THUMB_DIR / f"{path.name}.jpg").unlink(missing_ok=True)
     settings = load_settings()
     settings["overrides"].pop(path.name, None)

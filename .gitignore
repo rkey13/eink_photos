@@ -3,3 +3,5 @@ photos/*
 __pycache__/
 *.pyc
 .DS_Store
+current_state.json
+current_preview.png

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import io
+import json
 from pathlib import Path
 from flask import (
     Flask,
@@ -28,8 +29,143 @@ from processor import (
 )
 
 TRIGGER_FILE = BASE_DIR / ".show_now"
+STATE_FILE = BASE_DIR / "current_state.json"
+PREVIEW_FILE = BASE_DIR / "current_preview.png"
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
+
+NOW_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Now on Display — Inky Impression 7.3"</title>
+<style>
+  :root { --bg: #121417; --panel: #1b1f24; --border: #2c323b; --text: #e6edf3; --muted: #8b949e; --accent: #3b82f6; --green: #22c55e; --amber: #f59e0b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.9rem; padding: 0.9rem 1.4rem; background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { margin: 0; font-size: 1.15rem; }
+  .nav-links { display: flex; gap: 0.65rem; align-items: center; }
+  a.btn, button { background: var(--accent); color: #fff; text-decoration: none; border: none; border-radius: 6px; padding: 0.45rem 0.85rem; font-weight: 600; cursor: pointer; font-size: 0.86rem; display: inline-block; }
+  a.btn.secondary, button.secondary { background: #2c323b; }
+  .container { max-width: 1180px; margin: 0 auto; padding: 1.35rem; display: flex; flex-direction: column; gap: 1.25rem; }
+  .status-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.2rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
+  .meta-grid { display: flex; flex-wrap: wrap; gap: 1.5rem; }
+  .meta-item { display: flex; flex-direction: column; gap: 0.2rem; }
+  .meta-item small { color: var(--muted); font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  .meta-item strong { font-size: 0.98rem; }
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; text-transform: uppercase; }
+  .badge.playing { background: rgba(34,197,94,0.18); color: var(--green); border: 1px solid rgba(34,197,94,0.4); }
+  .badge.paused { background: rgba(245,158,11,0.18); color: var(--amber); border: 1px solid rgba(245,158,11,0.4); }
+  .badge.cleared { background: #2c323b; color: var(--muted); border: 1px solid var(--border); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.25rem; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; text-align: center; }
+  .card h3 { margin: 0 0 0.85rem 0; font-size: 0.94rem; color: var(--muted); text-align: left; }
+  .frame-img { max-width: 100%; max-height: 520px; border-radius: 6px; border: 6px solid #e5e7eb; background: #fff; box-shadow: 0 12px 30px rgba(0,0,0,0.45); }
+  .orig-img { max-width: 100%; max-height: 520px; border-radius: 6px; background: #000; }
+  .empty-note { padding: 3rem 1rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Now on Display — Inky Impression 7.3"</h1>
+  <div class="nav-links">
+    <a class="btn secondary" id="editLink" href="/">Edit in Studio</a>
+    <a class="btn" href="/">Back to Studio</a>
+  </div>
+</header>
+
+<div class="container">
+  <div class="status-card">
+    <div class="meta-grid">
+      <div class="meta-item">
+        <small>Current Image</small>
+        <strong id="curFile">Loading...</strong>
+      </div>
+      <div class="meta-item">
+        <small>Slideshow</small>
+        <strong id="curShow">—</strong>
+      </div>
+      <div class="meta-item">
+        <small>Orientation</small>
+        <strong id="curOrient">—</strong>
+      </div>
+      <div class="meta-item">
+        <small>Last Updated</small>
+        <strong id="curUpdated">—</strong>
+      </div>
+    </div>
+    <div>
+      <span class="badge playing" id="curStatus">PLAYING</span>
+    </div>
+  </div>
+
+  <div class="grid" id="imageGrid">
+    <div class="card">
+      <h3>Currently Shown on E-Ink Frame (Spectra 6)</h3>
+      <img class="frame-img" id="einkNowImg" alt="Current E-Ink Display">
+    </div>
+    <div class="card" id="origCard">
+      <h3>Original Source Photo</h3>
+      <img class="orig-img" id="origNowImg" alt="Original Photo">
+    </div>
+  </div>
+</div>
+
+<script>
+let lastTs = null;
+
+async function pollCurrent() {
+  try {
+    const res = await fetch('/api/current?t=' + Date.now());
+    const data = await res.json();
+
+    const status = data.status || 'playing';
+    const badge = document.getElementById('curStatus');
+    badge.textContent = status.toUpperCase();
+    badge.className = 'badge ' + status;
+
+    const fname = data.filename;
+    document.getElementById('curFile').textContent = fname || (status === 'cleared' ? 'Screen Cleared (White)' : 'Waiting for frame...');
+    const showName = data.slideshow === '__all__' ? 'All Library Photos' : (data.slideshow || '—');
+    document.getElementById('curShow').textContent = data.reason ? `${showName} (${data.reason})` : showName;
+    document.getElementById('curOrient').textContent = data.orientation || '—';
+    document.getElementById('curUpdated').textContent = data.updated_at || '—';
+
+    const editLink = document.getElementById('editLink');
+    if (fname) {
+      editLink.href = '/?select=' + encodeURIComponent(fname);
+      editLink.style.display = 'inline-block';
+    } else {
+      editLink.style.display = 'none';
+    }
+
+    if (data.updated_ts !== lastTs) {
+      lastTs = data.updated_ts;
+      const bust = '?t=' + Date.now();
+      if (data.has_preview) {
+        document.getElementById('einkNowImg').src = '/api/current/preview.png' + bust;
+      }
+      if (fname) {
+        document.getElementById('origCard').style.display = 'block';
+        document.getElementById('origNowImg').src = '/api/current/original' + bust;
+      } else {
+        document.getElementById('origCard').style.display = 'none';
+      }
+    }
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+pollCurrent();
+setInterval(pollCurrent, 5000);
+</script>
+</body>
+</html>
+"""
 
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -43,12 +179,13 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
   header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.9rem; padding: 0.85rem 1.3rem; background: var(--panel); border-bottom: 1px solid var(--border); }
   header h1 { margin: 0; font-size: 1.1rem; display: flex; align-items: center; gap: 0.6rem; }
-  .live-pill { font-size: 0.75rem; background: #1e293b; color: #93c5fd; border: 1px solid #334155; padding: 2px 8px; border-radius: 999px; font-weight: 500; }
+  .live-pill { font-size: 0.75rem; background: #1e293b; color: #93c5fd; border: 1px solid #334155; padding: 2px 8px; border-radius: 999px; font-weight: 500; text-decoration: none; }
+  .live-pill:hover { border-color: var(--accent); }
   .global-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; font-size: 0.88rem; }
   input[type="number"], input[type="text"], input[type="time"], select, input[type="color"] { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.35rem 0.55rem; }
-  button { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 0.42rem 0.8rem; font-weight: 600; cursor: pointer; font-size: 0.86rem; }
-  button:hover { filter: brightness(1.1); }
-  button.secondary { background: #2c323b; }
+  a.btn, button { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 0.42rem 0.8rem; font-weight: 600; cursor: pointer; font-size: 0.86rem; text-decoration: none; display: inline-block; }
+  a.btn:hover, button:hover { filter: brightness(1.1); }
+  a.btn.secondary, button.secondary { background: #2c323b; }
   button.green { background: var(--green); color: #081c0f; }
   button.red { background: var(--red); }
   button.small { padding: 0.28rem 0.55rem; font-size: 0.78rem; }
@@ -99,9 +236,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <header>
   <h1>
     Inky Impression 7.3" Studio
-    <span class="live-pill" id="liveStatusPill">Active: Default</span>
+    <a class="live-pill" id="liveStatusPill" href="/now" title="View what is currently shown on the display">Showing: Default</a>
   </h1>
   <div class="global-bar">
+    <a class="btn secondary" href="/now">Now on Display</a>
     <label>Active Slideshow
       <select id="activeShowSelect"></select>
     </label>
@@ -314,8 +452,13 @@ async function init() {
   populateShowDropdowns();
   renderSidebar();
 
+  const urlSelect = new URLSearchParams(window.location.search).get('select');
   if (state.photos.length > 0) {
-    const keep = state.current && state.photos.includes(state.current) ? state.current : state.photos[0];
+    let keep = state.current && state.photos.includes(state.current) ? state.current : state.photos[0];
+    if (urlSelect && state.photos.includes(urlSelect)) {
+      keep = urlSelect;
+      window.history.replaceState({}, '', '/');
+    }
     selectPhoto(keep);
   } else {
     document.getElementById('editorMain').style.display = 'none';
@@ -746,13 +889,47 @@ def safe_photo_path(filename: str) -> Path:
 def index():
     return render_template_string(HTML_TEMPLATE)
 
+@app.route("/now")
+def now_page():
+    return render_template_string(NOW_TEMPLATE)
+
+@app.route("/api/current")
+def api_current():
+    data = {}
+    if STATE_FILE.exists():
+        try:
+            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["has_preview"] = PREVIEW_FILE.is_file()
+    return jsonify(data)
+
+@app.route("/api/current/preview.png")
+def api_current_preview():
+    if not PREVIEW_FILE.is_file():
+        abort(404)
+    return send_file(PREVIEW_FILE, mimetype="image/png", max_age=0)
+
+@app.route("/api/current/original")
+def api_current_original():
+    if not STATE_FILE.exists():
+        abort(404)
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        abort(404)
+    fname = data.get("filename")
+    if not fname:
+        abort(404)
+    path = safe_photo_path(fname)
+    return send_from_directory(PHOTO_DIR, path.name, max_age=0)
+
 @app.route("/api/state")
 def api_state():
     PHOTO_DIR.mkdir(parents=True, exist_ok=True)
     settings = load_settings()
     photos = list_all_library_photos()
     available = set(photos)
-    # Filter stale filenames from slideshow lists in API response without deleting files
     for show_name, items in settings["slideshows"].items():
         settings["slideshows"][show_name] = [n for n in items if n in available]
     effective_show, effective_reason = resolve_active_slideshow(settings)

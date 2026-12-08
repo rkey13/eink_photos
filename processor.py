@@ -1,5 +1,6 @@
 import io
 import json
+from datetime import datetime
 from pathlib import Path
 import cairosvg
 from PIL import Image, ImageOps, ImageEnhance, ImageFilter, ImageDraw
@@ -30,11 +31,14 @@ SETTINGS_FILE = BASE_DIR / "settings.json"
 WIDTH, HEIGHT = 800, 480
 VALID_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".svg"}
 VALID_ORIENTATIONS = {"horizontal", "horizontal_flipped", "vertical", "vertical_flipped"}
+ALL_PHOTOS_KEY = "__all__"
 
 FALLBACK_SLIDESHOW = {
     "interval_seconds": 3600,
     "shuffle": True,
     "orientation": "horizontal",
+    "active_slideshow": "Default",
+    "schedule_enabled": False,
 }
 
 FALLBACK_DEFAULTS = {
@@ -50,10 +54,20 @@ FALLBACK_DEFAULTS = {
     "bg_color": [255, 255, 255],
 }
 
+def list_all_library_photos() -> list[str]:
+    if not PHOTO_DIR.exists():
+        return []
+    return [
+        p.name for p in sorted(PHOTO_DIR.iterdir())
+        if p.is_file() and p.suffix.lower() in VALID_EXTS
+    ]
+
 def load_settings() -> dict:
     if not SETTINGS_FILE.exists():
         return {
             "slideshow": dict(FALLBACK_SLIDESHOW),
+            "slideshows": {"Default": list_all_library_photos()},
+            "schedules": [],
             "defaults": dict(FALLBACK_DEFAULTS),
             "overrides": {},
         }
@@ -63,14 +77,24 @@ def load_settings() -> dict:
         slideshow = {**FALLBACK_SLIDESHOW, **data.get("slideshow", {})}
         if slideshow.get("orientation") not in VALID_ORIENTATIONS:
             slideshow["orientation"] = "horizontal"
+        slideshows = data.get("slideshows")
+        if not isinstance(slideshows, dict) or not slideshows:
+            slideshows = {"Default": list_all_library_photos()}
+        schedules = data.get("schedules", [])
+        if not isinstance(schedules, list):
+            schedules = []
         return {
             "slideshow": slideshow,
+            "slideshows": slideshows,
+            "schedules": schedules,
             "defaults": {**FALLBACK_DEFAULTS, **data.get("defaults", {})},
             "overrides": data.get("overrides", {}),
         }
     except Exception:
         return {
             "slideshow": dict(FALLBACK_SLIDESHOW),
+            "slideshows": {"Default": list_all_library_photos()},
+            "schedules": [],
             "defaults": dict(FALLBACK_DEFAULTS),
             "overrides": {},
         }
@@ -78,11 +102,62 @@ def load_settings() -> dict:
 def save_settings(data: dict):
     ordered = {
         "slideshow": data.get("slideshow", dict(FALLBACK_SLIDESHOW)),
+        "slideshows": data.get("slideshows", {}),
+        "schedules": data.get("schedules", []),
         "defaults": data.get("defaults", dict(FALLBACK_DEFAULTS)),
         "overrides": data.get("overrides", {}),
     }
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(ordered, f, indent=2)
+
+def _parse_hhmm(value: str) -> int:
+    parts = str(value).strip().split(":")
+    h = max(0, min(23, int(parts[0])))
+    m = max(0, min(59, int(parts[1]))) if len(parts) > 1 else 0
+    return h * 60 + m
+
+def resolve_active_slideshow(settings: dict, now: datetime | None = None) -> tuple[str, str]:
+    """Return (slideshow_name, reason) using schedule rules if enabled, else manual active_slideshow."""
+    now = now or datetime.now()
+    cfg = settings.get("slideshow", {})
+    fallback = cfg.get("active_slideshow", "Default")
+    slideshows = settings.get("slideshows", {})
+
+    if cfg.get("schedule_enabled", False):
+        cur_min = now.hour * 60 + now.minute
+        weekday = now.weekday()  # 0=Mon .. 6=Sun
+        for rule in settings.get("schedules", []):
+            if not rule.get("enabled", True):
+                continue
+            target = rule.get("slideshow")
+            if target != ALL_PHOTOS_KEY and target not in slideshows:
+                continue
+            days = rule.get("days", [0, 1, 2, 3, 4, 5, 6])
+            start_min = _parse_hhmm(rule.get("start", "00:00"))
+            end_min = _parse_hhmm(rule.get("end", "23:59"))
+            if start_min <= end_min:
+                # Same-day window (e.g., 08:00 to 17:30)
+                if weekday in days and start_min <= cur_min < end_min:
+                    return (target, f"schedule ({rule.get('start')}–{rule.get('end')})")
+            else:
+                # Overnight window (e.g., 20:00 to 07:00)
+                prev_day = (weekday - 1) % 7
+                if (weekday in days and cur_min >= start_min) or (prev_day in days and cur_min < end_min):
+                    return (target, f"schedule ({rule.get('start')}–{rule.get('end')})")
+
+    if fallback != ALL_PHOTOS_KEY and fallback not in slideshows:
+        fallback = next(iter(slideshows.keys()), ALL_PHOTOS_KEY)
+    return (fallback, "manual")
+
+def get_slideshow_photos(settings: dict, slideshow_name: str) -> list[Path]:
+    """Return existing Path objects belonging to the named slideshow."""
+    available = set(list_all_library_photos())
+    if slideshow_name == ALL_PHOTOS_KEY:
+        names = sorted(available)
+    else:
+        raw_names = settings.get("slideshows", {}).get(slideshow_name, [])
+        names = [n for n in raw_names if n in available]
+    return [PHOTO_DIR / n for n in names]
 
 def get_logical_size(orientation: str) -> tuple[int, int]:
     if orientation in ("vertical", "vertical_flipped"):
@@ -90,7 +165,6 @@ def get_logical_size(orientation: str) -> tuple[int, int]:
     return (WIDTH, HEIGHT)      # (800, 480)
 
 def rotate_for_display(img: Image.Image, orientation: str) -> Image.Image:
-    """Rotate logical canvas back to physical 800x480 panel buffer."""
     if orientation == "horizontal_flipped":
         return img.rotate(180)
     if orientation == "vertical":
@@ -105,7 +179,6 @@ def get_photo_params(filename: str, settings: dict | None = None) -> dict:
     return {**settings["defaults"], **override}
 
 def apply_image_transforms(img: Image.Image, params: dict) -> Image.Image:
-    """Apply per-image clockwise rotation and horizontal/vertical flips."""
     deg = int(params.get("rotate", 0)) % 360
     if deg == 90:
         img = img.transpose(Image.Transpose.ROTATE_270)

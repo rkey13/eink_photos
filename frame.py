@@ -10,8 +10,10 @@ from gpiod.line import Direction, Edge
 from processor import (
     BASE_DIR,
     PHOTO_DIR,
-    VALID_EXTS,
+    ALL_PHOTOS_KEY,
     load_settings,
+    resolve_active_slideshow,
+    get_slideshow_photos,
     get_photo_params,
     prepare_image,
     rotate_for_display,
@@ -37,14 +39,9 @@ state = {
     "event": threading.Event(),
 }
 
-def get_photos(shuffle: bool):
-    if not PHOTO_DIR.exists():
-        return []
-    files = [
-        p for p in sorted(PHOTO_DIR.iterdir())
-        if p.is_file() and p.suffix.lower() in VALID_EXTS
-    ]
-    if shuffle:
+def build_queue(settings: dict, slideshow_name: str) -> list[Path]:
+    files = get_slideshow_photos(settings, slideshow_name)
+    if bool(settings["slideshow"].get("shuffle", True)):
         random.shuffle(files)
     return files
 
@@ -63,7 +60,7 @@ def watch_web_triggers():
                 TRIGGER_FILE.unlink(missing_ok=True)
                 with state["lock"]:
                     state["target_file"] = target
-                    state["action"] = "jump"
+                    state["action"] = "jump" if target else "switch_show"
                     state["event"].set()
             except Exception as exc:
                 print(f"[Web Trigger Error] {exc}")
@@ -119,15 +116,25 @@ def main():
     threading.Thread(target=watch_web_triggers, daemon=True).start()
 
     settings = load_settings()
-    photos = get_photos(bool(settings["slideshow"]["shuffle"]))
+    active_show, reason = resolve_active_slideshow(settings)
+    photos = build_queue(settings, active_show)
     idx = 0
 
     while True:
         settings = load_settings()
+        new_show, reason = resolve_active_slideshow(settings)
+        if new_show != active_show:
+            print(f"Switching slideshow: '{active_show}' -> '{new_show}' ({reason})")
+            active_show = new_show
+            photos = build_queue(settings, active_show)
+            idx = 0
+
         if not photos:
-            print(f"No photos found in {PHOTO_DIR}. Waiting 30s...")
-            time.sleep(30)
-            photos = get_photos(bool(settings["slideshow"]["shuffle"]))
+            print(f"Slideshow '{active_show}' has no photos. Checking again in 15s...")
+            state["event"].wait(timeout=15)
+            with state["lock"]:
+                state["event"].clear()
+            photos = build_queue(settings, active_show)
             continue
 
         current_photo = photos[idx % len(photos)]
@@ -136,17 +143,19 @@ def main():
         orientation = settings["slideshow"].get("orientation", "horizontal")
 
         print(
-            f"Displaying [{idx % len(photos) + 1}/{len(photos)}]: {current_photo.name} "
-            f"(orient={orientation}, interval={interval}s, fit={params['fit_mode']}, sat={params['saturation']})"
+            f"[{active_show} | {reason}] Displaying [{idx % len(photos) + 1}/{len(photos)}]: "
+            f"{current_photo.name} (orient={orientation}, interval={interval}s, fit={params['fit_mode']})"
         )
         img = prepare_image(current_photo, params, orientation=orientation)
         physical_img = rotate_for_display(img, orientation)
         show_image(physical_img, params["saturation"])
 
+        elapsed = 0.0
         while True:
             settings = load_settings()
             interval = max(5, int(settings["slideshow"]["interval_seconds"]))
-            triggered = state["event"].wait(timeout=interval)
+            step = min(15.0, max(1.0, interval - elapsed))
+            triggered = state["event"].wait(timeout=step)
 
             with state["lock"]:
                 state["event"].clear()
@@ -164,12 +173,24 @@ def main():
                         state["paused"] = True
                     continue
                 elif action == "resume":
+                    elapsed = 0.0
                     continue
+                elif action == "switch_show":
+                    active_show, reason = resolve_active_slideshow(settings)
+                    photos = build_queue(settings, active_show)
+                    idx = 0
+                    break
                 elif action == "jump" and target_file:
-                    photos = get_photos(False)
-                    matches = [i for i, p in enumerate(photos) if p.name == target_file]
-                    if matches:
-                        idx = matches[0]
+                    target_path = PHOTO_DIR / target_file
+                    if target_path.is_file():
+                        # Display requested photo immediately even if not in current slideshow
+                        photos = build_queue(settings, active_show)
+                        matches = [i for i, p in enumerate(photos) if p.name == target_file]
+                        if matches:
+                            idx = matches[0]
+                        else:
+                            photos.insert(0, target_path)
+                            idx = 0
                     break
                 elif action == "prev":
                     idx = (idx - 1) % len(photos)
@@ -178,12 +199,19 @@ def main():
                     idx = (idx + 1) % len(photos)
                     break
             else:
-                if not paused:
-                    idx += 1
-                    if idx >= len(photos):
-                        photos = get_photos(bool(settings["slideshow"]["shuffle"]))
-                        idx = 0
+                # Check if schedule or manual slideshow selection changed while waiting
+                scheduled_show, _ = resolve_active_slideshow(settings)
+                if scheduled_show != active_show:
                     break
+
+                if not paused:
+                    elapsed += step
+                    if elapsed >= interval:
+                        idx += 1
+                        if idx >= len(photos):
+                            photos = build_queue(settings, active_show)
+                            idx = 0
+                        break
 
 if __name__ == "__main__":
     main()

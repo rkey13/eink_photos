@@ -17,8 +17,11 @@ from processor import (
     PHOTO_DIR,
     VALID_EXTS,
     VALID_ORIENTATIONS,
+    ALL_PHOTOS_KEY,
+    list_all_library_photos,
     load_settings,
     save_settings,
+    resolve_active_slideshow,
     apply_image_transforms,
     prepare_image,
     simulate_spectra6,
@@ -35,51 +38,74 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Inky Impression 7.3" Studio</title>
 <style>
-  :root { --bg: #121417; --panel: #1b1f24; --border: #2c323b; --text: #e6edf3; --muted: #8b949e; --accent: #3b82f6; --green: #22c55e; --red: #ef4444; }
+  :root { --bg: #121417; --panel: #1b1f24; --border: #2c323b; --text: #e6edf3; --muted: #8b949e; --accent: #3b82f6; --green: #22c55e; --red: #ef4444; --amber: #f59e0b; }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
-  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.9rem 1.4rem; background: var(--panel); border-bottom: 1px solid var(--border); }
-  header h1 { margin: 0; font-size: 1.15rem; }
-  .global-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; font-size: 0.9rem; }
-  input[type="number"], select, input[type="color"] { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.35rem 0.55rem; }
-  button { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 0.45rem 0.85rem; font-weight: 600; cursor: pointer; font-size: 0.88rem; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.9rem; padding: 0.85rem 1.3rem; background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { margin: 0; font-size: 1.1rem; display: flex; align-items: center; gap: 0.6rem; }
+  .live-pill { font-size: 0.75rem; background: #1e293b; color: #93c5fd; border: 1px solid #334155; padding: 2px 8px; border-radius: 999px; font-weight: 500; }
+  .global-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; font-size: 0.88rem; }
+  input[type="number"], input[type="text"], input[type="time"], select, input[type="color"] { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.35rem 0.55rem; }
+  button { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 0.42rem 0.8rem; font-weight: 600; cursor: pointer; font-size: 0.86rem; }
   button:hover { filter: brightness(1.1); }
   button.secondary { background: #2c323b; }
   button.green { background: var(--green); color: #081c0f; }
   button.red { background: var(--red); }
-  .layout { display: grid; grid-template-columns: 270px 1fr; min-height: calc(100vh - 60px); }
-  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
-  .sidebar { background: var(--panel); border-right: 1px solid var(--border); padding: 1rem; display: flex; flex-direction: column; gap: 0.8rem; }
-  .upload-box { border: 1px dashed var(--border); border-radius: 8px; padding: 0.75rem; text-align: center; }
-  .photo-list { display: flex; flex-direction: column; gap: 0.45rem; overflow-y: auto; max-height: 72vh; }
-  .photo-item { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem; border-radius: 6px; cursor: pointer; border: 1px solid transparent; }
+  button.small { padding: 0.28rem 0.55rem; font-size: 0.78rem; }
+  .layout { display: grid; grid-template-columns: 295px 1fr; min-height: calc(100vh - 60px); }
+  @media (max-width: 920px) { .layout { grid-template-columns: 1fr; } }
+  .sidebar { background: var(--panel); border-right: 1px solid var(--border); padding: 0.95rem; display: flex; flex-direction: column; gap: 0.75rem; }
+  .show-manager { background: #15181d; border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem; display: flex; flex-direction: column; gap: 0.5rem; }
+  .show-manager-row { display: flex; gap: 0.4rem; align-items: center; }
+  .show-manager-row select { flex: 1; min-width: 0; }
+  .upload-box { border: 1px dashed var(--border); border-radius: 8px; padding: 0.65rem; text-align: center; }
+  .photo-list { display: flex; flex-direction: column; gap: 0.4rem; overflow-y: auto; max-height: 64vh; }
+  .photo-item { display: flex; align-items: center; gap: 0.55rem; padding: 0.42rem; border-radius: 6px; cursor: pointer; border: 1px solid transparent; }
   .photo-item:hover { background: #232830; }
   .photo-item.active { background: #232c3d; border-color: var(--accent); }
-  .photo-item img { width: 52px; height: 34px; object-fit: cover; border-radius: 4px; background: #000; }
-  .photo-item span { font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .badge { font-size: 0.7rem; background: #2c323b; padding: 1px 5px; border-radius: 4px; color: var(--muted); margin-left: auto; }
-  .main { padding: 1.25rem; display: flex; flex-direction: column; gap: 1.25rem; }
-  .previews { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.25rem; }
+  .photo-item img { width: 50px; height: 32px; object-fit: cover; border-radius: 4px; background: #000; flex-shrink: 0; }
+  .photo-meta { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+  .photo-meta span { font-size: 0.84rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .photo-meta small { font-size: 0.7rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .main { padding: 1.2rem; display: flex; flex-direction: column; gap: 1.15rem; }
+  .previews { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 1.15rem; }
   .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; }
-  .card h3 { margin: 0 0 0.75rem 0; font-size: 0.95rem; color: var(--muted); display: flex; justify-content: space-between; }
+  .card h3 { margin: 0 0 0.75rem 0; font-size: 0.94rem; color: var(--muted); display: flex; justify-content: space-between; align-items: center; }
   .orig-wrap { position: relative; display: inline-block; max-width: 100%; background: #000; border-radius: 6px; overflow: hidden; }
-  .orig-wrap img { display: block; max-width: 100%; max-height: 360px; }
+  .orig-wrap img { display: block; max-width: 100%; max-height: 340px; }
   .crop-box { position: absolute; border: 2px dashed #facc15; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.52); pointer-events: none; }
-  .eink-img { max-width: 100%; max-height: 380px; border-radius: 6px; border: 4px solid #e5e7eb; background: #fff; display: block; margin: 0 auto; }
-  .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 1rem; }
-  .control-group { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.86rem; }
+  .eink-img { max-width: 100%; max-height: 360px; border-radius: 6px; border: 4px solid #e5e7eb; background: #fff; display: block; margin: 0 auto; }
+  .membership-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; padding: 0.65rem 0.8rem; background: #15181d; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 1rem; font-size: 0.86rem; }
+  .membership-bar strong { color: var(--muted); margin-right: 0.25rem; }
+  .chip-check { display: inline-flex; align-items: center; gap: 0.35rem; background: #232830; border: 1px solid var(--border); padding: 0.28rem 0.6rem; border-radius: 999px; cursor: pointer; user-select: none; }
+  .chip-check:has(input:checked) { background: #1d3557; border-color: var(--accent); color: #fff; }
+  .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 0.95rem; }
+  .control-group { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.85rem; }
   .control-group label { display: flex; justify-content: space-between; color: var(--muted); }
   .control-group label b { color: var(--text); }
   .flip-row { display: flex; gap: 0.9rem; align-items: center; padding-top: 0.25rem; }
   .flip-row label { color: var(--text); cursor: pointer; display: flex; align-items: center; gap: 0.35rem; }
-  .actions { display: flex; flex-wrap: wrap; gap: 0.65rem; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.72); display: none; align-items: center; justify-content: center; z-index: 40; padding: 1rem; }
+  .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; width: 100%; max-width: 720px; padding: 1.2rem; max-height: 88vh; overflow-y: auto; }
+  .modal h2 { margin: 0 0 0.8rem 0; font-size: 1.05rem; display: flex; justify-content: space-between; align-items: center; }
+  .sched-row { display: grid; grid-template-columns: 1fr auto auto auto auto; gap: 0.5rem; align-items: center; padding: 0.6rem; background: #15181d; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 0.55rem; font-size: 0.84rem; }
+  .days-wrap { grid-column: 1 / -1; display: flex; gap: 0.45rem; flex-wrap: wrap; }
+  .days-wrap label { display: inline-flex; align-items: center; gap: 0.2rem; background: #232830; padding: 2px 6px; border-radius: 4px; cursor: pointer; }
   .toast { position: fixed; bottom: 1.2rem; right: 1.2rem; background: #1f2937; border: 1px solid var(--accent); padding: 0.65rem 1rem; border-radius: 8px; font-size: 0.88rem; display: none; z-index: 50; }
 </style>
 </head>
 <body>
 <header>
-  <h1>Inky Impression 7.3" Studio (Spectra 6)</h1>
+  <h1>
+    Inky Impression 7.3" Studio
+    <span class="live-pill" id="liveStatusPill">Active: Default</span>
+  </h1>
   <div class="global-bar">
+    <label>Active Slideshow
+      <select id="activeShowSelect"></select>
+    </label>
+    <button class="secondary" onclick="openScheduleModal()">Schedule</button>
     <label>Orientation
       <select id="orientationInput" onchange="onOrientationChange()">
         <option value="horizontal">Horizontal (800×480)</option>
@@ -88,14 +114,26 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <option value="vertical_flipped">Vertical Flipped (480×800)</option>
       </select>
     </label>
-    <label>Change every <input type="number" id="intervalInput" min="5" style="width:80px"> sec</label>
+    <label>Every <input type="number" id="intervalInput" min="5" style="width:76px">s</label>
     <label><input type="checkbox" id="shuffleInput"> Shuffle</label>
-    <button class="secondary" onclick="saveGlobal()">Save Slideshow</button>
+    <button onclick="saveGlobal(false, true)">Apply &amp; Save</button>
   </div>
 </header>
 
 <div class="layout">
   <aside class="sidebar">
+    <div class="show-manager">
+      <div style="font-size:0.78rem; color:var(--muted); font-weight:600;">LIBRARY &amp; SLIDESHOW FILTER</div>
+      <div class="show-manager-row">
+        <select id="filterSelect" onchange="renderSidebar()"></select>
+      </div>
+      <div class="show-manager-row">
+        <button class="secondary small" onclick="createSlideshow()">+ New Show</button>
+        <button class="secondary small" id="renameShowBtn" onclick="renameSlideshow()">Rename</button>
+        <button class="red small" id="deleteShowBtn" onclick="deleteSlideshow()">Delete</button>
+      </div>
+    </div>
+
     <div class="upload-box">
       <input type="file" id="fileUpload" multiple accept=".jpg,.jpeg,.png,.webp,.bmp,.svg" style="display:none" onchange="uploadFiles(this.files)">
       <button style="width:100%" onclick="document.getElementById('fileUpload').click()">+ Upload Photos / SVGs</button>
@@ -122,7 +160,13 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <h3><span>Per-Image Display Configuration: <strong id="activeFilename" style="color:var(--text)"></strong></span></h3>
+      <h3><span>Photo Settings: <strong id="activeFilename" style="color:var(--text)"></strong></span></h3>
+
+      <div class="membership-bar">
+        <strong>Included in Slideshows:</strong>
+        <div id="membershipCheckboxes" style="display:flex; flex-wrap:wrap; gap:0.45rem;"></div>
+      </div>
+
       <div class="controls">
         <div class="control-group">
           <label><span>Scaling / Fit Mode</span></label>
@@ -189,20 +233,42 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
 
       <div class="actions">
-        <button onclick="saveCurrentPhoto()">Save Image Config</button>
+        <button onclick="saveCurrentPhoto()">Save Photo &amp; Slideshows</button>
         <button class="green" onclick="pushNow()">Display on Frame Now</button>
-        <button class="secondary" onclick="resetCurrentPhoto()">Reset to Defaults</button>
+        <button class="secondary" onclick="resetCurrentPhoto()">Reset Image Adjustments</button>
         <a id="downloadLink" download style="text-decoration:none"><button type="button" class="secondary">Download Original</button></a>
-        <button class="red" style="margin-left:auto" onclick="deleteCurrentPhoto()">Delete Photo</button>
+        <button class="red" style="margin-left:auto" onclick="deleteCurrentPhoto()">Delete File from Disk</button>
       </div>
     </div>
   </main>
 </div>
 
+<!-- Schedule Modal -->
+<div class="modal-backdrop" id="scheduleModal">
+  <div class="modal">
+    <h2>
+      <span>Slideshow Time-of-Day Schedule</span>
+      <button class="secondary small" onclick="closeScheduleModal()">Close</button>
+    </h2>
+    <p style="font-size:0.84rem; color:var(--muted); margin-top:0;">
+      When enabled, matching rules automatically switch the active slideshow during their time window. Outside scheduled windows, the frame falls back to your selected <b>Active Slideshow</b>.
+    </p>
+    <div style="margin-bottom:0.9rem; display:flex; align-items:center; justify-content:space-between;">
+      <label style="font-weight:600; cursor:pointer;"><input type="checkbox" id="scheduleEnabledCheck"> Enable Automatic Schedule</label>
+      <button class="secondary small" onclick="addScheduleRow()">+ Add Time Rule</button>
+    </div>
+    <div id="scheduleRows"></div>
+    <div style="display:flex; justify-content:flex-end; gap:0.6rem; margin-top:1rem;">
+      <button onclick="saveSchedules()">Save Schedule</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
-let state = { settings: null, photos: [], current: null, timer: null };
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+let state = { settings: null, photos: [], effectiveShow: 'Default', effectiveReason: 'manual', current: null, timer: null };
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -224,16 +290,30 @@ function isVertical() {
   return o === 'vertical' || o === 'vertical_flipped';
 }
 
+function getPhotoShows(name) {
+  const shows = state.settings.slideshows || {};
+  return Object.keys(shows).filter(s => Array.isArray(shows[s]) && shows[s].includes(name));
+}
+
 async function init() {
   const res = await fetch('/api/state');
   const data = await res.json();
   state.settings = data.settings;
   state.photos = data.photos;
+  state.effectiveShow = data.effective_show;
+  state.effectiveReason = data.effective_reason;
+
+  const showLabel = state.effectiveShow === '__all__' ? 'All Library Photos' : state.effectiveShow;
+  document.getElementById('liveStatusPill').textContent = `Showing: ${showLabel} (${state.effectiveReason})`;
+
   document.getElementById('orientationInput').value = state.settings.slideshow.orientation || 'horizontal';
   document.getElementById('intervalInput').value = state.settings.slideshow.interval_seconds;
   document.getElementById('shuffleInput').checked = state.settings.slideshow.shuffle;
   document.getElementById('simDims').textContent = isVertical() ? '480×800' : '800×480';
+
+  populateShowDropdowns();
   renderSidebar();
+
   if (state.photos.length > 0) {
     const keep = state.current && state.photos.includes(state.current) ? state.current : state.photos[0];
     selectPhoto(keep);
@@ -242,26 +322,101 @@ async function init() {
   }
 }
 
+function populateShowDropdowns() {
+  const showNames = Object.keys(state.settings.slideshows || {});
+  const activeSel = document.getElementById('activeShowSelect');
+  const filterSel = document.getElementById('filterSelect');
+  const prevFilter = filterSel.value || '__library__';
+
+  activeSel.innerHTML = '';
+  for (const name of showNames) {
+    const count = (state.settings.slideshows[name] || []).length;
+    activeSel.add(new Option(`${name} (${count})`, name));
+  }
+  activeSel.add(new Option(`All Library Photos (${state.photos.length})`, '__all__'));
+  activeSel.value = state.settings.slideshow.active_slideshow || showNames[0] || '__all__';
+
+  filterSel.innerHTML = '';
+  filterSel.add(new Option(`All Library Photos (${state.photos.length})`, '__library__'));
+  const unassignedCount = state.photos.filter(p => getPhotoShows(p).length === 0).length;
+  filterSel.add(new Option(`Not in Any Slideshow (${unassignedCount})`, '__unassigned__'));
+  for (const name of showNames) {
+    const count = (state.settings.slideshows[name] || []).length;
+    filterSel.add(new Option(`Slideshow: ${name} (${count})`, name));
+  }
+  if ([...filterSel.options].some(o => o.value === prevFilter)) {
+    filterSel.value = prevFilter;
+  }
+}
+
 function renderSidebar() {
+  const filter = document.getElementById('filterSelect').value;
+  const isCustomShow = filter !== '__library__' && filter !== '__unassigned__';
+  document.getElementById('renameShowBtn').disabled = !isCustomShow;
+  document.getElementById('deleteShowBtn').disabled = !isCustomShow || Object.keys(state.settings.slideshows).length <= 1;
+
+  let visible = state.photos;
+  if (filter === '__unassigned__') {
+    visible = state.photos.filter(p => getPhotoShows(p).length === 0);
+  } else if (isCustomShow) {
+    const members = new Set(state.settings.slideshows[filter] || []);
+    visible = state.photos.filter(p => members.has(p));
+  }
+
   const list = document.getElementById('photoList');
   list.innerHTML = '';
-  for (const name of state.photos) {
+  if (visible.length === 0) {
+    list.innerHTML = `<div style="color:var(--muted); font-size:0.84rem; padding:0.6rem;">No photos in this view.</div>`;
+    return;
+  }
+
+  for (const name of visible) {
     const div = document.createElement('div');
     div.className = 'photo-item' + (name === state.current ? ' active' : '');
     div.onclick = () => selectPhoto(name);
-    const hasOverride = Boolean(state.settings.overrides && state.settings.overrides[name]);
+    const memberShows = getPhotoShows(name);
+    const subLabel = memberShows.length ? memberShows.join(', ') : 'Not in any slideshow';
     div.innerHTML = `
       <img src="/photos/${encodeURIComponent(name)}" loading="lazy">
-      <span title="${name}">${name}</span>
-      ${hasOverride ? '<span class="badge">custom</span>' : ''}
+      <div class="photo-meta">
+        <span title="${name}">${name}</span>
+        <small title="${subLabel}">${subLabel}</small>
+      </div>
     `;
     list.appendChild(div);
+  }
+}
+
+function renderMembershipCheckboxes(filename) {
+  const wrap = document.getElementById('membershipCheckboxes');
+  wrap.innerHTML = '';
+  const shows = state.settings.slideshows || {};
+  for (const showName of Object.keys(shows)) {
+    const checked = Array.isArray(shows[showName]) && shows[showName].includes(filename);
+    const lbl = document.createElement('label');
+    lbl.className = 'chip-check';
+    lbl.innerHTML = `<input type="checkbox" value="${showName}" ${checked ? 'checked' : ''} onchange="quickToggleMembership('${showName}', this.checked)"> ${showName}`;
+    wrap.appendChild(lbl);
+  }
+}
+
+async function quickToggleMembership(showName, included) {
+  if (!state.current) return;
+  const res = await fetch('/api/slideshows/membership', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename: state.current, slideshow: showName, included })
+  });
+  if (res.ok) {
+    toast(included ? `Added to "${showName}"` : `Removed from "${showName}"`);
+    await init();
   }
 }
 
 function selectPhoto(name) {
   state.current = name;
   renderSidebar();
+  renderMembershipCheckboxes(name);
   document.getElementById('editorMain').style.display = 'flex';
   document.getElementById('activeFilename').textContent = name;
   document.getElementById('downloadLink').href = `/download/${encodeURIComponent(name)}`;
@@ -415,28 +570,84 @@ async function resetCurrentPhoto() {
 
 async function pushNow() {
   if (!state.current) return;
-  await saveGlobal(true);
+  await saveGlobal(true, false);
   await saveCurrentPhoto();
   const res = await fetch(`/api/show/${encodeURIComponent(state.current)}`, { method: 'POST' });
   if (res.ok) toast(`Displaying ${state.current} on e-ink screen (~25s)...`);
 }
 
-async function saveGlobal(silent = false) {
+async function saveGlobal(silent = false, switchNow = false) {
   const interval = Math.max(5, parseInt(document.getElementById('intervalInput').value || '3600', 10));
   const shuffle = document.getElementById('shuffleInput').checked;
   const orientation = document.getElementById('orientationInput').value;
+  const active_slideshow = document.getElementById('activeShowSelect').value;
   const res = await fetch('/api/slideshow', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ interval_seconds: interval, shuffle, orientation })
+    body: JSON.stringify({ interval_seconds: interval, shuffle, orientation, active_slideshow, switch_now: switchNow })
   });
-  if (res.ok && !silent) toast(`Saved slideshow settings (${orientation}, ${interval}s)`);
+  if (res.ok) {
+    if (!silent) toast(`Saved slideshow settings`);
+    await init();
+  }
+}
+
+async function createSlideshow() {
+  const name = prompt('New slideshow name:');
+  if (!name || !name.trim()) return;
+  const res = await fetch('/api/slideshows', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'create', name: name.trim() })
+  });
+  if (res.ok) {
+    toast(`Created slideshow "${name.trim()}"`);
+    await init();
+    document.getElementById('filterSelect').value = name.trim();
+    renderSidebar();
+  }
+}
+
+async function renameSlideshow() {
+  const oldName = document.getElementById('filterSelect').value;
+  const newName = prompt(`Rename slideshow "${oldName}" to:`, oldName);
+  if (!newName || !newName.trim() || newName.trim() === oldName) return;
+  const res = await fetch('/api/slideshows', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'rename', old_name: oldName, new_name: newName.trim() })
+  });
+  if (res.ok) {
+    toast(`Renamed to "${newName.trim()}"`);
+    await init();
+    document.getElementById('filterSelect').value = newName.trim();
+    renderSidebar();
+  }
+}
+
+async function deleteSlideshow() {
+  const name = document.getElementById('filterSelect').value;
+  if (!confirm(`Delete slideshow "${name}"? (Your photo files will stay in the library.)`)) return;
+  const res = await fetch('/api/slideshows', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'delete', name })
+  });
+  if (res.ok) {
+    toast(`Deleted slideshow "${name}" (photos kept)`);
+    document.getElementById('filterSelect').value = '__library__';
+    await init();
+  }
 }
 
 async function uploadFiles(files) {
   if (!files.length) return;
   const form = new FormData();
   for (const f of files) form.append('files', f);
+  const filter = document.getElementById('filterSelect').value;
+  if (filter !== '__library__' && filter !== '__unassigned__') {
+    form.append('target_slideshow', filter);
+  }
   toast('Uploading...');
   const res = await fetch('/api/upload', { method: 'POST', body: form });
   if (res.ok) {
@@ -448,11 +659,71 @@ async function uploadFiles(files) {
 }
 
 async function deleteCurrentPhoto() {
-  if (!state.current || !confirm(`Delete ${state.current} permanently?`)) return;
+  if (!state.current || !confirm(`Delete ${state.current} permanently from disk and all slideshows?`)) return;
   const res = await fetch(`/api/delete/${encodeURIComponent(state.current)}`, { method: 'DELETE' });
   if (res.ok) {
     toast(`Deleted ${state.current}`);
     state.current = null;
+    await init();
+  }
+}
+
+function openScheduleModal() {
+  document.getElementById('scheduleEnabledCheck').checked = Boolean(state.settings.slideshow.schedule_enabled);
+  const container = document.getElementById('scheduleRows');
+  container.innerHTML = '';
+  for (const rule of (state.settings.schedules || [])) {
+    addScheduleRow(rule);
+  }
+  document.getElementById('scheduleModal').style.display = 'flex';
+}
+
+function closeScheduleModal() {
+  document.getElementById('scheduleModal').style.display = 'none';
+}
+
+function addScheduleRow(rule = null) {
+  const r = rule || { slideshow: Object.keys(state.settings.slideshows)[0] || 'Default', start: '08:00', end: '18:00', days: [0,1,2,3,4,5,6], enabled: true };
+  const showNames = Object.keys(state.settings.slideshows || {});
+  const optionsHtml = [
+    ...showNames.map(s => `<option value="${s}" ${r.slideshow === s ? 'selected' : ''}>${s}</option>`),
+    `<option value="__all__" ${r.slideshow === '__all__' ? 'selected' : ''}>All Library Photos</option>`
+  ].join('');
+  const daysHtml = DAY_NAMES.map((d, idx) =>
+    `<label><input type="checkbox" class="day-cb" value="${idx}" ${(r.days || []).includes(idx) ? 'checked' : ''}>${d}</label>`
+  ).join('');
+
+  const div = document.createElement('div');
+  div.className = 'sched-row';
+  div.innerHTML = `
+    <select class="sched-show">${optionsHtml}</select>
+    <input type="time" class="sched-start" value="${r.start || '08:00'}">
+    <input type="time" class="sched-end" value="${r.end || '18:00'}">
+    <label><input type="checkbox" class="sched-enabled" ${r.enabled !== false ? 'checked' : ''}> On</label>
+    <button class="red small" onclick="this.parentElement.remove()">Remove</button>
+    <div class="days-wrap">${daysHtml}</div>
+  `;
+  document.getElementById('scheduleRows').appendChild(div);
+}
+
+async function saveSchedules() {
+  const rows = [...document.querySelectorAll('#scheduleRows .sched-row')];
+  const schedules = rows.map(row => ({
+    slideshow: row.querySelector('.sched-show').value,
+    start: row.querySelector('.sched-start').value,
+    end: row.querySelector('.sched-end').value,
+    enabled: row.querySelector('.sched-enabled').checked,
+    days: [...row.querySelectorAll('.day-cb:checked')].map(cb => parseInt(cb.value, 10))
+  }));
+  const schedule_enabled = document.getElementById('scheduleEnabledCheck').checked;
+  const res = await fetch('/api/schedules', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ schedule_enabled, schedules })
+  });
+  if (res.ok) {
+    toast('Saved slideshow schedule');
+    closeScheduleModal();
     await init();
   }
 }
@@ -478,11 +749,19 @@ def index():
 @app.route("/api/state")
 def api_state():
     PHOTO_DIR.mkdir(parents=True, exist_ok=True)
-    photos = [
-        p.name for p in sorted(PHOTO_DIR.iterdir())
-        if p.is_file() and p.suffix.lower() in VALID_EXTS
-    ]
-    return jsonify({"settings": load_settings(), "photos": photos})
+    settings = load_settings()
+    photos = list_all_library_photos()
+    available = set(photos)
+    # Filter stale filenames from slideshow lists in API response without deleting files
+    for show_name, items in settings["slideshows"].items():
+        settings["slideshows"][show_name] = [n for n in items if n in available]
+    effective_show, effective_reason = resolve_active_slideshow(settings)
+    return jsonify({
+        "settings": settings,
+        "photos": photos,
+        "effective_show": effective_show,
+        "effective_reason": effective_reason,
+    })
 
 @app.route("/photos/<path:filename>")
 def serve_photo(filename):
@@ -502,7 +781,6 @@ def serve_photo(filename):
             return send_file(buf, mimetype="image/jpeg")
     if transform["rotate"] == 0 and not transform["flip_h"] and not transform["flip_v"]:
         return send_from_directory(PHOTO_DIR, path.name)
-    # Render transformed SVG preview when rotation/flip is active
     rendered = prepare_image(path, {**transform, "bg_color": [255, 255, 255]})
     buf = io.BytesIO()
     rendered.save(buf, format="PNG")
@@ -566,6 +844,63 @@ def api_photo_config(filename):
     save_settings(settings)
     return jsonify({"ok": True})
 
+@app.route("/api/slideshows", methods=["POST"])
+def api_slideshows():
+    body = request.get_json(force=True)
+    action = body.get("action")
+    settings = load_settings()
+    shows = settings["slideshows"]
+
+    if action == "create":
+        name = str(body.get("name", "")).strip()
+        if not name or name == ALL_PHOTOS_KEY:
+            abort(400)
+        shows.setdefault(name, [])
+    elif action == "rename":
+        old_name = str(body.get("old_name", "")).strip()
+        new_name = str(body.get("new_name", "")).strip()
+        if old_name in shows and new_name and new_name != ALL_PHOTOS_KEY and new_name not in shows:
+            shows[new_name] = shows.pop(old_name)
+            if settings["slideshow"].get("active_slideshow") == old_name:
+                settings["slideshow"]["active_slideshow"] = new_name
+            for rule in settings.get("schedules", []):
+                if rule.get("slideshow") == old_name:
+                    rule["slideshow"] = new_name
+    elif action == "delete":
+        name = str(body.get("name", "")).strip()
+        if name in shows and len(shows) > 1:
+            shows.pop(name)
+            if settings["slideshow"].get("active_slideshow") == name:
+                settings["slideshow"]["active_slideshow"] = next(iter(shows.keys()))
+    save_settings(settings)
+    return jsonify({"ok": True})
+
+@app.route("/api/slideshows/membership", methods=["POST"])
+def api_membership():
+    body = request.get_json(force=True)
+    filename = Path(str(body.get("filename", ""))).name
+    show_name = str(body.get("slideshow", ""))
+    included = bool(body.get("included", False))
+    settings = load_settings()
+    if show_name in settings["slideshows"]:
+        members = settings["slideshows"][show_name]
+        if included and filename not in members:
+            members.append(filename)
+        elif not included and filename in members:
+            members.remove(filename)
+        save_settings(settings)
+    return jsonify({"ok": True})
+
+@app.route("/api/schedules", methods=["POST"])
+def api_schedules():
+    body = request.get_json(force=True)
+    settings = load_settings()
+    settings["slideshow"]["schedule_enabled"] = bool(body.get("schedule_enabled", False))
+    settings["schedules"] = body.get("schedules", [])
+    save_settings(settings)
+    TRIGGER_FILE.write_text("", encoding="utf-8")
+    return jsonify({"ok": True})
+
 @app.route("/api/slideshow", methods=["POST"])
 def api_slideshow():
     body = request.get_json(force=True)
@@ -575,12 +910,19 @@ def api_slideshow():
     orientation = body.get("orientation", "horizontal")
     if orientation in VALID_ORIENTATIONS:
         settings["slideshow"]["orientation"] = orientation
+    active_show = body.get("active_slideshow")
+    if active_show == ALL_PHOTOS_KEY or active_show in settings["slideshows"]:
+        settings["slideshow"]["active_slideshow"] = active_show
     save_settings(settings)
+    if body.get("switch_now"):
+        TRIGGER_FILE.write_text("", encoding="utf-8")
     return jsonify({"ok": True})
 
 @app.route("/api/upload", methods=["POST"])
 def api_upload():
     PHOTO_DIR.mkdir(parents=True, exist_ok=True)
+    target_show = request.form.get("target_slideshow", "").strip()
+    settings = load_settings()
     uploaded = []
     for f in request.files.getlist("files"):
         if not f.filename:
@@ -589,6 +931,11 @@ def api_upload():
         if Path(safe_name).suffix.lower() in VALID_EXTS:
             f.save(PHOTO_DIR / safe_name)
             uploaded.append(safe_name)
+            if target_show and target_show in settings["slideshows"]:
+                if safe_name not in settings["slideshows"][target_show]:
+                    settings["slideshows"][target_show].append(safe_name)
+    if uploaded and target_show:
+        save_settings(settings)
     return jsonify({"uploaded": uploaded})
 
 @app.route("/api/delete/<path:filename>", methods=["DELETE"])
@@ -597,6 +944,9 @@ def api_delete(filename):
     path.unlink(missing_ok=True)
     settings = load_settings()
     settings["overrides"].pop(path.name, None)
+    for show_name, members in settings["slideshows"].items():
+        if path.name in members:
+            members.remove(path.name)
     save_settings(settings)
     return jsonify({"ok": True})
 

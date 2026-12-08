@@ -1,6 +1,6 @@
 {
   "slideshow": {
-    "interval_seconds": 3600,
+    "interval_seconds": 30,
     "shuffle": true
   },
   "defaults": {
@@ -16,7 +16,8 @@
       255,
       255,
       255
-    ]
+    ],
+    "brightness": 1.0
   },
   "overrides": {
     "example_portrait.jpg": {
@@ -36,6 +37,36 @@
         0.25
       ],
       "contrast": 1.15
+    },
+    "Raspberry_Pi_Logo.svg": {
+      "fit_mode": "contain",
+      "centering": [
+        0.5,
+        0.25
+      ],
+      "saturation": 0.6,
+      "color_boost": 1.25,
+      "contrast": 1.08,
+      "bg_color": [
+        53,
+        132,
+        228
+      ]
+    },
+    "rockinghorse2.png": {
+      "fit_mode": "contain",
+      "centering": [
+        0.5,
+        0.5
+      ],
+      "saturation": 0.6,
+      "color_boost": 1.25,
+      "contrast": 1.08,
+      "bg_color": [
+        255,
+        255,
+        255
+      ]
     }
   }
 }

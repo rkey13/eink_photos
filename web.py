@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import io
-import json
 from pathlib import Path
 from flask import (
     Flask,
@@ -19,14 +18,13 @@ from processor import (
     VALID_EXTS,
     load_settings,
     save_settings,
-    get_photo_params,
     prepare_image,
     simulate_spectra6,
 )
 
 TRIGGER_FILE = BASE_DIR / ".show_now"
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024  # 32 MB upload limit
+app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
 
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -134,6 +132,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
 
         <div class="control-group">
+          <label><span>Pre-Dither Brightness</span><b id="brightVal">1.00</b></label>
+          <input type="range" id="brightness" min="0.6" max="1.8" step="0.05" value="1.0" oninput="onControlChange()">
+        </div>
+
+        <div class="control-group">
           <label><span>E-Ink Dither Saturation</span><b id="satVal">0.60</b></label>
           <input type="range" id="saturation" min="0" max="1" step="0.05" value="0.6" oninput="onControlChange()">
         </div>
@@ -230,6 +233,7 @@ function selectPhoto(name) {
   document.getElementById('fitMode').value = params.fit_mode;
   document.getElementById('cx').value = params.centering[0];
   document.getElementById('cy').value = params.centering[1];
+  document.getElementById('brightness').value = params.brightness ?? 1.0;
   document.getElementById('saturation').value = params.saturation;
   document.getElementById('colorBoost').value = params.color_boost;
   document.getElementById('contrast').value = params.contrast;
@@ -243,6 +247,7 @@ function selectPhoto(name) {
 function syncLabels() {
   document.getElementById('cxVal').textContent = Number(document.getElementById('cx').value).toFixed(2);
   document.getElementById('cyVal').textContent = Number(document.getElementById('cy').value).toFixed(2);
+  document.getElementById('brightVal').textContent = Number(document.getElementById('brightness').value).toFixed(2);
   document.getElementById('satVal').textContent = Number(document.getElementById('saturation').value).toFixed(2);
   document.getElementById('boostVal').textContent = Number(document.getElementById('colorBoost').value).toFixed(2);
   document.getElementById('contrastVal').textContent = Number(document.getElementById('contrast').value).toFixed(2);
@@ -252,6 +257,7 @@ function currentFormParams() {
   return {
     fit_mode: document.getElementById('fitMode').value,
     centering: [parseFloat(document.getElementById('cx').value), parseFloat(document.getElementById('cy').value)],
+    brightness: parseFloat(document.getElementById('brightness').value),
     saturation: parseFloat(document.getElementById('saturation').value),
     color_boost: parseFloat(document.getElementById('colorBoost').value),
     contrast: parseFloat(document.getElementById('contrast').value),
@@ -305,6 +311,7 @@ function refreshSimulation() {
     fit_mode: p.fit_mode,
     cx: p.centering[0],
     cy: p.centering[1],
+    brightness: p.brightness,
     saturation: p.saturation,
     color_boost: p.color_boost,
     contrast: p.contrast,
@@ -409,7 +416,6 @@ def api_state():
 def serve_photo(filename):
     path = safe_photo_path(filename)
     if path.suffix.lower() != ".svg":
-        # Return EXIF-corrected preview so browser crop box matches Python orientation
         with Image.open(path) as img:
             img = ImageOps.exif_transpose(img).convert("RGB")
             buf = io.BytesIO()
@@ -431,6 +437,7 @@ def api_simulate(filename):
     params = {
         "fit_mode": request.args.get("fit_mode", "crop"),
         "centering": [float(request.args.get("cx", 0.5)), float(request.args.get("cy", 0.5))],
+        "brightness": float(request.args.get("brightness", 1.0)),
         "saturation": float(request.args.get("saturation", 0.6)),
         "color_boost": float(request.args.get("color_boost", 1.25)),
         "contrast": float(request.args.get("contrast", 1.08)),
@@ -456,6 +463,7 @@ def api_photo_config(filename):
     settings["overrides"][path.name] = {
         "fit_mode": body.get("fit_mode", "crop"),
         "centering": [float(body["centering"][0]), float(body["centering"][1])],
+        "brightness": float(body.get("brightness", 1.0)),
         "saturation": float(body.get("saturation", 0.6)),
         "color_boost": float(body.get("color_boost", 1.25)),
         "contrast": float(body.get("contrast", 1.08)),

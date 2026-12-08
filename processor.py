@@ -7,7 +7,6 @@ from PIL import Image, ImageOps, ImageEnhance
 try:
     from inky.inky_e673 import SATURATED_PALETTE as INKY_SAT, DESATURATED_PALETTE as INKY_DESAT
 except Exception:
-    # Calibrated Spectra 6 fallback endpoints matching Pimoroni's E673 palette
     INKY_SAT = [
         (0, 0, 0),        # Black
         (255, 255, 255),  # White
@@ -40,6 +39,7 @@ FALLBACK_DEFAULTS = {
     "fit_mode": "crop",
     "centering": [0.5, 0.5],
     "saturation": 0.6,
+    "brightness": 1.0,
     "color_boost": 1.25,
     "contrast": 1.08,
     "bg_color": [255, 255, 255],
@@ -120,8 +120,11 @@ def prepare_image(path: Path, params: dict) -> Image.Image:
                 centering=(float(cx), float(cy)),
             )
 
+        brightness = float(params.get("brightness", 1.0))
         color_boost = float(params.get("color_boost", 1.25))
         contrast = float(params.get("contrast", 1.08))
+        if brightness != 1.0:
+            img = ImageEnhance.Brightness(img).enhance(brightness)
         if color_boost != 1.0:
             img = ImageEnhance.Color(img).enhance(color_boost)
         if contrast != 1.0:
@@ -129,7 +132,6 @@ def prepare_image(path: Path, params: dict) -> Image.Image:
         return img
 
 def _build_quantize_palette(saturation: float) -> list[int]:
-    """Build the exact quantize palette Pimoroni's driver uses to dither."""
     sat = max(0.0, min(1.0, float(saturation)))
     colors = []
     for (r1, g1, b1), (r2, g2, b2) in zip(INKY_DESAT, INKY_SAT):
@@ -141,9 +143,8 @@ def _build_quantize_palette(saturation: float) -> list[int]:
     return colors
 
 def _reflective_display_palette() -> list[int]:
-    """Approximate physical Spectra 6 pigment reflectance on paper-white e-ink."""
     physical_colors = [
-        (38, 38, 36),      # Reflective charcoal black (not pure OLED 0,0,0)
+        (38, 38, 36),      # Reflective charcoal black
         (244, 243, 238),   # Paper white
         (246, 224, 52),    # Spectra 6 Yellow
         (216, 62, 54),     # Spectra 6 Red
@@ -157,15 +158,11 @@ def _reflective_display_palette() -> list[int]:
     return colors
 
 def simulate_spectra6(prepared_img: Image.Image, saturation: float) -> Image.Image:
-    # Step 1: Quantize & dither using Pimoroni's exact driver palette math
     quant_pal = Image.new("P", (1, 1))
     quant_pal.putpalette(_build_quantize_palette(saturation))
     dithered = prepared_img.quantize(palette=quant_pal, dither=Image.Dither.FLOYDSTEINBERG)
 
-    # Step 2: Remap the 6 palette indices to physical reflective pigment tones
     dithered.putpalette(_reflective_display_palette())
     sim = dithered.convert("RGB")
-
-    # Step 3: Gentle brightness lift to match ambient light scatter on matte glass
     sim = ImageEnhance.Brightness(sim).enhance(1.06)
     return sim

@@ -1,0 +1,15 @@
+[Unit]
+Description=Inky Impression 7.3 Digital Picture Frame
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rkey
+WorkingDirectory=/home/rkey/pictureframe
+ExecStart=/home/rkey/.virtualenvs/pimoroni/bin/python -u /home/rkey/pictureframe/frame.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

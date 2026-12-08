@@ -1,0 +1,15 @@
+[Unit]
+Description=Inky Impression 7.3 Web Preview & Config Studio
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rkey
+WorkingDirectory=/home/rkey/pictureframe
+ExecStart=/home/rkey/.virtualenvs/pimoroni/bin/python -u /home/rkey/pictureframe/web.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

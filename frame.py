@@ -1,35 +1,22 @@
 #!/usr/bin/env python3
-import io
-import json
 import time
 import random
 import threading
 from pathlib import Path
-import cairosvg
-from PIL import Image, ImageOps, ImageEnhance
+from PIL import Image
 from inky.auto import auto
 import gpiod
 from gpiod.line import Direction, Edge
+from processor import (
+    BASE_DIR,
+    PHOTO_DIR,
+    VALID_EXTS,
+    load_settings,
+    get_photo_params,
+    prepare_image,
+)
 
-# Paths & Fixed Hardware Constants
-BASE_DIR = Path.home() / "pictureframe"
-PHOTO_DIR = BASE_DIR / "photos"
-SETTINGS_FILE = BASE_DIR / "settings.json"
-VALID_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".svg"}
-
-FALLBACK_SLIDESHOW = {
-    "interval_seconds": 3600,  # Time between photo changes (seconds)
-    "shuffle": True,
-}
-
-FALLBACK_DEFAULTS = {
-    "fit_mode": "crop",           # "crop", "contain", or "stretch"
-    "centering": [0.5, 0.5],      # [x, y] focal point for "crop" (0.0 to 1.0)
-    "saturation": 0.6,            # Inky Spectra 6 dithering saturation (0.0 - 1.0)
-    "color_boost": 1.25,          # Pre-dither color vibrancy multiplier
-    "contrast": 1.08,             # Pre-dither contrast multiplier
-    "bg_color": [255, 255, 255],  # Border fill for "contain" and SVGs
-}
+TRIGGER_FILE = BASE_DIR / ".show_now"
 
 BUTTONS = {
     5: "A",   # Next photo
@@ -39,43 +26,15 @@ BUTTONS = {
 }
 
 display = auto()
-WIDTH, HEIGHT = display.resolution  # (800, 480)
+WIDTH, HEIGHT = display.resolution
 
 state = {
     "paused": False,
     "action": "next",
+    "target_file": None,
     "lock": threading.Lock(),
     "event": threading.Event(),
 }
-
-def load_settings() -> dict:
-    if not SETTINGS_FILE.exists():
-        return {
-            "slideshow": dict(FALLBACK_SLIDESHOW),
-            "defaults": dict(FALLBACK_DEFAULTS),
-            "overrides": {},
-        }
-    try:
-        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        slideshow = {**FALLBACK_SLIDESHOW, **data.get("slideshow", {})}
-        defaults = {**FALLBACK_DEFAULTS, **data.get("defaults", {})}
-        return {
-            "slideshow": slideshow,
-            "defaults": defaults,
-            "overrides": data.get("overrides", {}),
-        }
-    except Exception as exc:
-        print(f"[Warning] Failed to parse settings.json ({exc}); using fallback defaults.")
-        return {
-            "slideshow": dict(FALLBACK_SLIDESHOW),
-            "defaults": dict(FALLBACK_DEFAULTS),
-            "overrides": {},
-        }
-
-def get_photo_params(filename: str, settings: dict) -> dict:
-    override = settings["overrides"].get(filename, {})
-    return {**settings["defaults"], **override}
 
 def get_photos(shuffle: bool):
     if not PHOTO_DIR.exists():
@@ -88,57 +47,26 @@ def get_photos(shuffle: bool):
         random.shuffle(files)
     return files
 
-def prepare_image(path: Path, params: dict) -> Image.Image:
-    bg = tuple(params["bg_color"][:3])
-
-    if path.suffix.lower() == ".svg":
-        png_bytes = cairosvg.svg2png(
-            url=str(path),
-            output_width=WIDTH,
-            output_height=HEIGHT,
-        )
-        with Image.open(io.BytesIO(png_bytes)) as rendered:
-            rendered = rendered.convert("RGBA")
-            canvas = Image.new("RGBA", (WIDTH, HEIGHT), (*bg, 255))
-            x = (WIDTH - rendered.width) // 2
-            y = (HEIGHT - rendered.height) // 2
-            canvas.paste(rendered, (x, y), rendered)
-            return canvas.convert("RGB")
-
-    with Image.open(path) as img:
-        img = ImageOps.exif_transpose(img).convert("RGB")
-        mode = params["fit_mode"]
-
-        if mode == "contain":
-            fitted = ImageOps.contain(img, (WIDTH, HEIGHT), method=Image.Resampling.LANCZOS)
-            canvas = Image.new("RGB", (WIDTH, HEIGHT), bg)
-            x = (WIDTH - fitted.width) // 2
-            y = (HEIGHT - fitted.height) // 2
-            canvas.paste(fitted, (x, y))
-            img = canvas
-        elif mode == "stretch":
-            img = img.resize((WIDTH, HEIGHT), resample=Image.Resampling.LANCZOS)
-        else:
-            cx, cy = params["centering"][:2]
-            img = ImageOps.fit(
-                img,
-                (WIDTH, HEIGHT),
-                method=Image.Resampling.LANCZOS,
-                centering=(float(cx), float(cy)),
-            )
-
-        if params["color_boost"] != 1.0:
-            img = ImageEnhance.Color(img).enhance(float(params["color_boost"]))
-        if params["contrast"] != 1.0:
-            img = ImageEnhance.Contrast(img).enhance(float(params["contrast"]))
-        return img
-
 def show_image(img: Image.Image, saturation: float):
     try:
         display.set_image(img, saturation=float(saturation))
     except TypeError:
         display.set_image(img)
     display.show()
+
+def watch_web_triggers():
+    while True:
+        if TRIGGER_FILE.exists():
+            try:
+                target = TRIGGER_FILE.read_text(encoding="utf-8").strip()
+                TRIGGER_FILE.unlink(missing_ok=True)
+                with state["lock"]:
+                    state["target_file"] = target
+                    state["action"] = "jump"
+                    state["event"].set()
+            except Exception as exc:
+                print(f"[Web Trigger Error] {exc}")
+        time.sleep(0.5)
 
 def button_listener():
     config = {
@@ -178,7 +106,6 @@ def button_listener():
                         status = "STOPPED (paused)" if state["paused"] else "RESUMED"
                         print(f"[Button C] Slideshow {status}")
                         if not state["paused"]:
-                            # Wake the wait loop so updated interval_seconds applies immediately
                             state["action"] = "resume"
                             state["event"].set()
                     elif btn == "D":
@@ -188,6 +115,8 @@ def button_listener():
 
 def main():
     threading.Thread(target=button_listener, daemon=True).start()
+    threading.Thread(target=watch_web_triggers, daemon=True).start()
+
     settings = load_settings()
     photos = get_photos(bool(settings["slideshow"]["shuffle"]))
     idx = 0
@@ -220,7 +149,9 @@ def main():
             with state["lock"]:
                 state["event"].clear()
                 action = state["action"]
+                target_file = state["target_file"]
                 state["action"] = "next"
+                state["target_file"] = None
                 paused = state["paused"]
 
             if triggered:
@@ -231,8 +162,13 @@ def main():
                         state["paused"] = True
                     continue
                 elif action == "resume":
-                    # Stay on current photo and restart timer with current interval
                     continue
+                elif action == "jump" and target_file:
+                    photos = get_photos(False)
+                    matches = [i for i, p in enumerate(photos) if p.name == target_file]
+                    if matches:
+                        idx = matches[0]
+                    break
                 elif action == "prev":
                     idx = (idx - 1) % len(photos)
                     break

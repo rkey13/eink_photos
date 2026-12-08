@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
+import io
 import os
 import time
 import random
 import threading
 from pathlib import Path
+import cairosvg
 from PIL import Image, ImageOps, ImageEnhance
 from inky.auto import auto
 import gpiod
@@ -15,7 +17,7 @@ INTERVAL_SECONDS = 3600       # Change photo every 1 hour (3600s)
 SATURATION = 0.6              # Spectra 6 dithering saturation (0.5 - 0.8 works best)
 COLOR_BOOST = 1.25            # Pre-boost saturation slightly for e-ink pigments
 SHUFFLE = True
-VALID_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+VALID_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".svg"}
 
 # Inky Impression rear buttons (BCM pin numbers)
 BUTTONS = {
@@ -48,12 +50,26 @@ def get_photos():
     return files
 
 def prepare_image(path: Path) -> Image.Image:
+    if path.suffix.lower() == ".svg":
+        # Render SVG at native display resolution with transparent background
+        png_bytes = cairosvg.svg2png(
+            url=str(path),
+            output_width=WIDTH,
+            output_height=HEIGHT,
+        )
+        with Image.open(io.BytesIO(png_bytes)) as rendered:
+            rendered = rendered.convert("RGBA")
+            # Composite onto a crisp white canvas in case SVG has transparency
+            canvas = Image.new("RGBA", (WIDTH, HEIGHT), (255, 255, 255, 255))
+            # Center if SVG aspect ratio differs from 5:3
+            x = (WIDTH - rendered.width) // 2
+            y = (HEIGHT - rendered.height) // 2
+            canvas.paste(rendered, (x, y), rendered)
+            return canvas.convert("RGB")
+
     with Image.open(path) as img:
-        # Fix phone/camera EXIF rotation tags
         img = ImageOps.exif_transpose(img).convert("RGB")
-        # Smart center-crop and resize to exact 800x480
         img = ImageOps.fit(img, (WIDTH, HEIGHT), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
-        # Subtle saturation & contrast lift so Spectra 6 pigments look crisp
         img = ImageEnhance.Color(img).enhance(COLOR_BOOST)
         img = ImageEnhance.Contrast(img).enhance(1.08)
         return img
@@ -62,7 +78,6 @@ def show_image(img: Image.Image):
     try:
         display.set_image(img, saturation=SATURATION)
     except TypeError:
-        # Fallback if driver variant omits saturation kwarg
         display.set_image(img)
     display.show()
 
@@ -72,18 +87,9 @@ def button_listener():
             direction=Direction.INPUT,
             edge_detection=Edge.FALLING,
             bias=gpiod.line.Bias.PULL_UP,
-            debounce_period=gpiod.line.timedelta(milliseconds=250) if hasattr(gpiod.line, "timedelta") else None,
         )
         for pin in BUTTONS
     }
-    # Clean None kwargs for strict gpiod v2 compatibility
-    for pin in BUTTONS:
-        config[pin] = gpiod.LineSettings(
-            direction=Direction.INPUT,
-            edge_detection=Edge.FALLING,
-            bias=gpiod.line.Bias.PULL_UP,
-        )
-
     last_press = {pin: 0.0 for pin in BUTTONS}
 
     with gpiod.request_lines(
@@ -133,7 +139,6 @@ def main():
         img = prepare_image(current_photo)
         show_image(img)
 
-        # Wait for timer or button press
         while True:
             triggered = state["event"].wait(timeout=INTERVAL_SECONDS)
             with state["lock"]:

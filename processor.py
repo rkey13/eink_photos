@@ -4,6 +4,27 @@ from pathlib import Path
 import cairosvg
 from PIL import Image, ImageOps, ImageEnhance
 
+try:
+    from inky.inky_e673 import SATURATED_PALETTE as INKY_SAT, DESATURATED_PALETTE as INKY_DESAT
+except Exception:
+    # Calibrated Spectra 6 fallback endpoints matching Pimoroni's E673 palette
+    INKY_SAT = [
+        (0, 0, 0),        # Black
+        (255, 255, 255),  # White
+        (255, 255, 0),    # Yellow
+        (255, 0, 0),      # Red
+        (0, 0, 255),      # Blue
+        (0, 255, 0),      # Green
+    ]
+    INKY_DESAT = [
+        (42, 42, 42),
+        (255, 255, 255),
+        (255, 245, 110),
+        (235, 105, 105),
+        (105, 135, 235),
+        (110, 210, 125),
+    ]
+
 BASE_DIR = Path.home() / "pictureframe"
 PHOTO_DIR = BASE_DIR / "photos"
 SETTINGS_FILE = BASE_DIR / "settings.json"
@@ -23,24 +44,6 @@ FALLBACK_DEFAULTS = {
     "contrast": 1.08,
     "bg_color": [255, 255, 255],
 }
-
-# Spectra 6 native pigments (saturated & desaturated white-mixed endpoints)
-SPECTRA6_SAT = [
-    (0, 0, 0),        # Black
-    (255, 255, 255),  # White
-    (210, 30, 30),    # Red
-    (30, 150, 55),    # Green
-    (30, 65, 190),    # Blue
-    (240, 215, 25),   # Yellow
-]
-SPECTRA6_DESAT = [
-    (60, 60, 60),
-    (255, 255, 255),
-    (225, 145, 145),
-    (150, 200, 160),
-    (150, 165, 220),
-    (245, 235, 150),
-]
 
 def load_settings() -> dict:
     if not SETTINGS_FILE.exists():
@@ -125,19 +128,44 @@ def prepare_image(path: Path, params: dict) -> Image.Image:
             img = ImageEnhance.Contrast(img).enhance(contrast)
         return img
 
-def simulate_spectra6(prepared_img: Image.Image, saturation: float) -> Image.Image:
+def _build_quantize_palette(saturation: float) -> list[int]:
+    """Build the exact quantize palette Pimoroni's driver uses to dither."""
     sat = max(0.0, min(1.0, float(saturation)))
-    palette_colors = []
-    for (r1, g1, b1), (r2, g2, b2) in zip(SPECTRA6_DESAT, SPECTRA6_SAT):
+    colors = []
+    for (r1, g1, b1), (r2, g2, b2) in zip(INKY_DESAT, INKY_SAT):
         r = int(r1 + (r2 - r1) * sat)
         g = int(g1 + (g2 - g1) * sat)
         b = int(b1 + (b2 - b1) * sat)
-        palette_colors.extend([r, g, b])
+        colors.extend([r, g, b])
+    colors.extend([255, 255, 255] * (256 - len(INKY_SAT)))
+    return colors
 
-    # Pad palette to 256 RGB entries (768 ints) required by Pillow
-    palette_colors.extend([255, 255, 255] * (256 - len(SPECTRA6_SAT)))
-    pal_img = Image.new("P", (1, 1))
-    pal_img.putpalette(palette_colors)
+def _reflective_display_palette() -> list[int]:
+    """Approximate physical Spectra 6 pigment reflectance on paper-white e-ink."""
+    physical_colors = [
+        (38, 38, 36),      # Reflective charcoal black (not pure OLED 0,0,0)
+        (244, 243, 238),   # Paper white
+        (246, 224, 52),    # Spectra 6 Yellow
+        (216, 62, 54),     # Spectra 6 Red
+        (56, 98, 198),     # Spectra 6 Blue
+        (68, 168, 92),     # Spectra 6 Green
+    ]
+    colors = []
+    for r, g, b in physical_colors:
+        colors.extend([r, g, b])
+    colors.extend([244, 243, 238] * (256 - len(physical_colors)))
+    return colors
 
-    dithered = prepared_img.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
-    return dithered.convert("RGB")
+def simulate_spectra6(prepared_img: Image.Image, saturation: float) -> Image.Image:
+    # Step 1: Quantize & dither using Pimoroni's exact driver palette math
+    quant_pal = Image.new("P", (1, 1))
+    quant_pal.putpalette(_build_quantize_palette(saturation))
+    dithered = prepared_img.quantize(palette=quant_pal, dither=Image.Dither.FLOYDSTEINBERG)
+
+    # Step 2: Remap the 6 palette indices to physical reflective pigment tones
+    dithered.putpalette(_reflective_display_palette())
+    sim = dithered.convert("RGB")
+
+    # Step 3: Gentle brightness lift to match ambient light scatter on matte glass
+    sim = ImageEnhance.Brightness(sim).enhance(1.06)
+    return sim

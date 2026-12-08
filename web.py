@@ -1711,6 +1711,8 @@ def api_delete(filename):
     path.unlink(missing_ok=True)
     for cached in THUMB_DIR.glob(f"{path.stem}_r*.jpg"):
         cached.unlink(missing_ok=True)
+    for cached in THUMB_DIR.glob(f"svg_{path.stem}_*.png"):
+        cached.unlink(missing_ok=True)
     (THUMB_DIR / f"{path.name}.jpg").unlink(missing_ok=True)
     settings = load_settings()
     settings["overrides"].pop(path.name, None)

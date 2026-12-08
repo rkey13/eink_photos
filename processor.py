@@ -199,25 +199,33 @@ def apply_image_transforms(img: Image.Image, params: dict) -> Image.Image:
 
 def rasterize_svg(path: Path, target_w: int, target_h: int, bg_color: tuple[int, int, int]) -> Image.Image:
     bg_hex = "#{:02x}{:02x}{:02x}".format(*bg_color)
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-        tmp_path = Path(tmp.name)
-    try:
-        subprocess.run(
-            [
-                "rsvg-convert",
-                "-w", str(target_w * 2),
-                "-h", str(target_h * 2),
-                "--keep-aspect-ratio",
-                "--background-color", bg_hex,
-                str(path),
-                "-o", str(tmp_path),
-            ],
-            check=True,
-        )
-        with Image.open(tmp_path) as rendered:
-            return rendered.convert("RGB")
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    cache_dir = BASE_DIR / ".thumbs"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    safe_bg = bg_hex.lstrip("#")
+    cached_png = cache_dir / f"svg_{path.stem}_{target_w}x{target_h}_{safe_bg}.png"
+
+    if not cached_png.exists() or cached_png.stat().st_mtime < path.stat().st_mtime:
+        tmp_path = cached_png.with_suffix(".tmp.png")
+        try:
+            subprocess.run(
+                [
+                    "rsvg-convert",
+                    "-w", str(target_w),
+                    "-h", str(target_h),
+                    "--keep-aspect-ratio",
+                    "--background-color", bg_hex,
+                    str(path),
+                    "-o", str(tmp_path),
+                ],
+                check=True,
+                timeout=20,
+            )
+            os.replace(tmp_path, cached_png)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    with Image.open(cached_png) as rendered:
+        return rendered.convert("RGB")
 
 def load_source_image(path: Path, target_w: int, target_h: int, bg_color: tuple[int, int, int]) -> Image.Image:
     if path.suffix.lower() == ".svg":

@@ -19,6 +19,7 @@ from processor import (
     VALID_ORIENTATIONS,
     load_settings,
     save_settings,
+    apply_image_transforms,
     prepare_image,
     simulate_spectra6,
 )
@@ -69,6 +70,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .control-group { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.86rem; }
   .control-group label { display: flex; justify-content: space-between; color: var(--muted); }
   .control-group label b { color: var(--text); }
+  .flip-row { display: flex; gap: 0.9rem; align-items: center; padding-top: 0.25rem; }
+  .flip-row label { color: var(--text); cursor: pointer; display: flex; align-items: center; gap: 0.35rem; }
   .actions { display: flex; flex-wrap: wrap; gap: 0.65rem; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
   .toast { position: fixed; bottom: 1.2rem; right: 1.2rem; background: #1f2937; border: 1px solid var(--accent); padding: 0.65rem 1rem; border-radius: 8px; font-size: 0.88rem; display: none; z-index: 50; }
 </style>
@@ -103,7 +106,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <main class="main" id="editorMain" style="display:none">
     <div class="previews">
       <div class="card">
-        <h3><span>Original Image &amp; Crop Window</span><span id="origDims"></span></h3>
+        <h3><span>Source Image &amp; Crop Window</span><span id="origDims"></span></h3>
         <div style="text-align:center">
           <div class="orig-wrap" id="origWrap">
             <img id="origImg" onload="updateCropOverlay()">
@@ -132,6 +135,24 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
 
         <div class="control-group">
+          <label><span>Rotate Image</span></label>
+          <select id="rotateDeg" onchange="onTransformChange()">
+            <option value="0">0° (Normal)</option>
+            <option value="90">90° Clockwise</option>
+            <option value="180">180° Upside Down</option>
+            <option value="270">270° Counter-Clockwise</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label><span>Flip / Mirror Image</span></label>
+          <div class="flip-row">
+            <label><input type="checkbox" id="flipH" onchange="onTransformChange()"> Flip Horizontal</label>
+            <label><input type="checkbox" id="flipV" onchange="onTransformChange()"> Flip Vertical</label>
+          </div>
+        </div>
+
+        <div class="control-group">
           <label><span>Horizontal Crop Center (X)</span><b id="cxVal">0.50</b></label>
           <input type="range" id="cx" min="0" max="1" step="0.05" value="0.5" oninput="onControlChange()">
         </div>
@@ -143,7 +164,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
         <div class="control-group">
           <label><span>Pre-Dither Brightness</span><b id="brightVal">1.00</b></label>
-          <input type="range" id="brightness" min="0.6" max="1.8" step="0.05" value="1.0" oninput="onControlChange()">
+          <input type="range" id="brightness" min="0.25" max="1.8" step="0.05" value="1.0" oninput="onControlChange()">
         </div>
 
         <div class="control-group">
@@ -247,6 +268,9 @@ function selectPhoto(name) {
 
   const params = { ...state.settings.defaults, ...(state.settings.overrides[name] || {}) };
   document.getElementById('fitMode').value = params.fit_mode;
+  document.getElementById('rotateDeg').value = String(params.rotate ?? 0);
+  document.getElementById('flipH').checked = Boolean(params.flip_h);
+  document.getElementById('flipV').checked = Boolean(params.flip_v);
   document.getElementById('cx').value = params.centering[0];
   document.getElementById('cy').value = params.centering[1];
   document.getElementById('brightness').value = params.brightness ?? 1.0;
@@ -256,7 +280,7 @@ function selectPhoto(name) {
   document.getElementById('bgColor').value = rgbToHex(params.bg_color);
 
   syncLabels();
-  document.getElementById('origImg').src = `/photos/${encodeURIComponent(name)}`;
+  refreshSourcePreview();
   refreshSimulation();
 }
 
@@ -272,6 +296,9 @@ function syncLabels() {
 function currentFormParams() {
   return {
     fit_mode: document.getElementById('fitMode').value,
+    rotate: parseInt(document.getElementById('rotateDeg').value, 10) || 0,
+    flip_h: document.getElementById('flipH').checked,
+    flip_v: document.getElementById('flipV').checked,
     centering: [parseFloat(document.getElementById('cx').value), parseFloat(document.getElementById('cy').value)],
     brightness: parseFloat(document.getElementById('brightness').value),
     saturation: parseFloat(document.getElementById('saturation').value),
@@ -279,6 +306,18 @@ function currentFormParams() {
     contrast: parseFloat(document.getElementById('contrast').value),
     bg_color: hexToRgb(document.getElementById('bgColor').value)
   };
+}
+
+function refreshSourcePreview() {
+  if (!state.current) return;
+  const p = currentFormParams();
+  const qs = new URLSearchParams({
+    rotate: p.rotate,
+    flip_h: p.flip_h ? '1' : '0',
+    flip_v: p.flip_v ? '1' : '0',
+    t: Date.now()
+  });
+  document.getElementById('origImg').src = `/photos/${encodeURIComponent(state.current)}?${qs}`;
 }
 
 function updateCropOverlay() {
@@ -319,6 +358,11 @@ function onOrientationChange() {
   refreshSimulation();
 }
 
+function onTransformChange() {
+  refreshSourcePreview();
+  refreshSimulation();
+}
+
 function onControlChange() {
   syncLabels();
   updateCropOverlay();
@@ -332,6 +376,9 @@ function refreshSimulation() {
   const qs = new URLSearchParams({
     orientation: document.getElementById('orientationInput').value,
     fit_mode: p.fit_mode,
+    rotate: p.rotate,
+    flip_h: p.flip_h ? '1' : '0',
+    flip_v: p.flip_v ? '1' : '0',
     cx: p.centering[0],
     cy: p.centering[1],
     brightness: p.brightness,
@@ -440,14 +487,27 @@ def api_state():
 @app.route("/photos/<path:filename>")
 def serve_photo(filename):
     path = safe_photo_path(filename)
+    transform = {
+        "rotate": int(request.args.get("rotate", 0)),
+        "flip_h": request.args.get("flip_h", "0") == "1",
+        "flip_v": request.args.get("flip_v", "0") == "1",
+    }
     if path.suffix.lower() != ".svg":
         with Image.open(path) as img:
             img = ImageOps.exif_transpose(img).convert("RGB")
+            img = apply_image_transforms(img, transform)
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=88)
             buf.seek(0)
             return send_file(buf, mimetype="image/jpeg")
-    return send_from_directory(PHOTO_DIR, path.name)
+    if transform["rotate"] == 0 and not transform["flip_h"] and not transform["flip_v"]:
+        return send_from_directory(PHOTO_DIR, path.name)
+    # Render transformed SVG preview when rotation/flip is active
+    rendered = prepare_image(path, {**transform, "bg_color": [255, 255, 255]})
+    buf = io.BytesIO()
+    rendered.save(buf, format="PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png")
 
 @app.route("/download/<path:filename>")
 def download_photo(filename):
@@ -464,6 +524,9 @@ def api_simulate(filename):
         orientation = "horizontal"
     params = {
         "fit_mode": request.args.get("fit_mode", "crop"),
+        "rotate": int(request.args.get("rotate", 0)),
+        "flip_h": request.args.get("flip_h", "0") == "1",
+        "flip_v": request.args.get("flip_v", "0") == "1",
         "centering": [float(request.args.get("cx", 0.5)), float(request.args.get("cy", 0.5))],
         "brightness": float(request.args.get("brightness", 1.0)),
         "saturation": float(request.args.get("saturation", 0.6)),
@@ -490,6 +553,9 @@ def api_photo_config(filename):
     body = request.get_json(force=True)
     settings["overrides"][path.name] = {
         "fit_mode": body.get("fit_mode", "crop"),
+        "rotate": int(body.get("rotate", 0)) % 360,
+        "flip_h": bool(body.get("flip_h", False)),
+        "flip_v": bool(body.get("flip_v", False)),
         "centering": [float(body["centering"][0]), float(body["centering"][1])],
         "brightness": float(body.get("brightness", 1.0)),
         "saturation": float(body.get("saturation", 0.6)),

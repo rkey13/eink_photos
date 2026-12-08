@@ -2,7 +2,7 @@
   "slideshow": {
     "interval_seconds": 30,
     "shuffle": true,
-    "orientation": "horizontal"
+    "orientation": "vertical_flipped"
   },
   "defaults": {
     "fit_mode": "crop",
@@ -18,7 +18,10 @@
       255,
       255,
       255
-    ]
+    ],
+    "rotate": 0,
+    "flip_h": false,
+    "flip_v": false
   },
   "overrides": {
     "example_portrait.jpg": {

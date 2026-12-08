@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 import io
-import os
+import json
 import time
 import random
 import threading
@@ -11,32 +11,65 @@ from inky.auto import auto
 import gpiod
 from gpiod.line import Direction, Edge
 
-# Configuration
-PHOTO_DIR = Path.home() / "pictureframe" / "photos"
-INTERVAL_SECONDS = 3600       # Change photo every 1 hour (3600s)
-SATURATION = 0.6              # Spectra 6 dithering saturation (0.5 - 0.8 works best)
-COLOR_BOOST = 1.25            # Pre-boost saturation slightly for e-ink pigments
+# Paths & Fixed Hardware Constants
+BASE_DIR = Path.home() / "pictureframe"
+PHOTO_DIR = BASE_DIR / "photos"
+SETTINGS_FILE = BASE_DIR / "settings.json"
+INTERVAL_SECONDS = 3600
 SHUFFLE = True
 VALID_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".svg"}
 
-# Inky Impression rear buttons (BCM pin numbers)
+FALLBACK_DEFAULTS = {
+    "fit_mode": "crop",        # "crop", "contain", or "stretch"
+    "centering": [0.5, 0.5],   # [x, y] focal point for "crop" (0.0 to 1.0)
+    "saturation": 0.6,         # Inky Spectra 6 dithering saturation (0.0 - 1.0)
+    "color_boost": 1.25,       # Pre-dither color vibrancy multiplier
+    "contrast": 1.08,          # Pre-dither contrast multiplier
+    "bg_color": [255, 255, 255],  # Border fill for "contain" and SVGs
+}
+
 BUTTONS = {
-    5: "A",   # Next
-    6: "B",   # Previous
-    16: "C",  # Pause / Resume
-    24: "D",  # Clear to white
+    5: "A",   # Next photo
+    6: "B",   # Previous photo
+    16: "C",  # Toggle current photo between "crop" and "contain" (saves to settings.json)
+    24: "D",  # Clear screen to white
 }
 
 display = auto()
 WIDTH, HEIGHT = display.resolution  # (800, 480)
 
 state = {
-    "index": 0,
     "paused": False,
     "action": "next",
     "lock": threading.Lock(),
     "event": threading.Event(),
 }
+
+def load_settings() -> dict:
+    if not SETTINGS_FILE.exists():
+        return {"defaults": dict(FALLBACK_DEFAULTS), "overrides": {}}
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        defaults = {**FALLBACK_DEFAULTS, **data.get("defaults", {})}
+        return {"defaults": defaults, "overrides": data.get("overrides", {})}
+    except Exception as exc:
+        print(f"[Warning] Failed to parse settings.json ({exc}); using fallback defaults.")
+        return {"defaults": dict(FALLBACK_DEFAULTS), "overrides": {}}
+
+def get_photo_params(filename: str) -> dict:
+    data = load_settings()
+    override = data["overrides"].get(filename, {})
+    return {**data["defaults"], **override}
+
+def toggle_photo_fit_mode(filename: str) -> str:
+    data = load_settings()
+    current_params = get_photo_params(filename)
+    new_mode = "contain" if current_params["fit_mode"] == "crop" else "crop"
+    data["overrides"].setdefault(filename, {})["fit_mode"] = new_mode
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    return new_mode
 
 def get_photos():
     if not PHOTO_DIR.exists():
@@ -49,9 +82,10 @@ def get_photos():
         random.shuffle(files)
     return files
 
-def prepare_image(path: Path) -> Image.Image:
+def prepare_image(path: Path, params: dict) -> Image.Image:
+    bg = tuple(params["bg_color"][:3])
+
     if path.suffix.lower() == ".svg":
-        # Render SVG at native display resolution with transparent background
         png_bytes = cairosvg.svg2png(
             url=str(path),
             output_width=WIDTH,
@@ -59,9 +93,7 @@ def prepare_image(path: Path) -> Image.Image:
         )
         with Image.open(io.BytesIO(png_bytes)) as rendered:
             rendered = rendered.convert("RGBA")
-            # Composite onto a crisp white canvas in case SVG has transparency
-            canvas = Image.new("RGBA", (WIDTH, HEIGHT), (255, 255, 255, 255))
-            # Center if SVG aspect ratio differs from 5:3
+            canvas = Image.new("RGBA", (WIDTH, HEIGHT), (*bg, 255))
             x = (WIDTH - rendered.width) // 2
             y = (HEIGHT - rendered.height) // 2
             canvas.paste(rendered, (x, y), rendered)
@@ -69,14 +101,35 @@ def prepare_image(path: Path) -> Image.Image:
 
     with Image.open(path) as img:
         img = ImageOps.exif_transpose(img).convert("RGB")
-        img = ImageOps.fit(img, (WIDTH, HEIGHT), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
-        img = ImageEnhance.Color(img).enhance(COLOR_BOOST)
-        img = ImageEnhance.Contrast(img).enhance(1.08)
+        mode = params["fit_mode"]
+
+        if mode == "contain":
+            fitted = ImageOps.contain(img, (WIDTH, HEIGHT), method=Image.Resampling.LANCZOS)
+            canvas = Image.new("RGB", (WIDTH, HEIGHT), bg)
+            x = (WIDTH - fitted.width) // 2
+            y = (HEIGHT - fitted.height) // 2
+            canvas.paste(fitted, (x, y))
+            img = canvas
+        elif mode == "stretch":
+            img = img.resize((WIDTH, HEIGHT), resample=Image.Resampling.LANCZOS)
+        else:
+            cx, cy = params["centering"][:2]
+            img = ImageOps.fit(
+                img,
+                (WIDTH, HEIGHT),
+                method=Image.Resampling.LANCZOS,
+                centering=(float(cx), float(cy)),
+            )
+
+        if params["color_boost"] != 1.0:
+            img = ImageEnhance.Color(img).enhance(float(params["color_boost"]))
+        if params["contrast"] != 1.0:
+            img = ImageEnhance.Contrast(img).enhance(float(params["contrast"]))
         return img
 
-def show_image(img: Image.Image):
+def show_image(img: Image.Image, saturation: float):
     try:
-        display.set_image(img, saturation=SATURATION)
+        display.set_image(img, saturation=float(saturation))
     except TypeError:
         display.set_image(img)
     display.show()
@@ -115,8 +168,9 @@ def button_listener():
                         state["action"] = "prev"
                         state["event"].set()
                     elif btn == "C":
-                        state["paused"] = not state["paused"]
-                        print(f"[Button C] Paused = {state['paused']}")
+                        print("[Button C] Toggle crop/contain fit mode")
+                        state["action"] = "toggle_fit"
+                        state["event"].set()
                     elif btn == "D":
                         print("[Button D] Clearing screen to white")
                         state["action"] = "clear"
@@ -135,9 +189,14 @@ def main():
             continue
 
         current_photo = photos[idx % len(photos)]
-        print(f"Displaying [{idx % len(photos) + 1}/{len(photos)}]: {current_photo.name}")
-        img = prepare_image(current_photo)
-        show_image(img)
+        params = get_photo_params(current_photo.name)
+        print(
+            f"Displaying [{idx % len(photos) + 1}/{len(photos)}]: {current_photo.name} "
+            f"(fit={params['fit_mode']}, sat={params['saturation']}, "
+            f"boost={params['color_boost']}, contrast={params['contrast']})"
+        )
+        img = prepare_image(current_photo, params)
+        show_image(img, params["saturation"])
 
         while True:
             triggered = state["event"].wait(timeout=INTERVAL_SECONDS)
@@ -150,9 +209,13 @@ def main():
             if triggered:
                 if action == "clear":
                     blank = Image.new("RGB", (WIDTH, HEIGHT), (255, 255, 255))
-                    show_image(blank)
+                    show_image(blank, 0.5)
                     state["paused"] = True
                     continue
+                elif action == "toggle_fit":
+                    new_mode = toggle_photo_fit_mode(current_photo.name)
+                    print(f"Saved {current_photo.name} -> fit_mode='{new_mode}'")
+                    break  # Re-render same idx immediately
                 elif action == "prev":
                     idx = (idx - 1) % len(photos)
                     break

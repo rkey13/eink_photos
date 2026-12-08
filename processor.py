@@ -40,6 +40,9 @@ FALLBACK_SLIDESHOW = {
 FALLBACK_DEFAULTS = {
     "fit_mode": "crop",
     "centering": [0.5, 0.5],
+    "rotate": 0,
+    "flip_h": False,
+    "flip_v": False,
     "saturation": 0.6,
     "brightness": 1.0,
     "color_boost": 1.25,
@@ -101,6 +104,22 @@ def get_photo_params(filename: str, settings: dict | None = None) -> dict:
     override = settings["overrides"].get(filename, {})
     return {**settings["defaults"], **override}
 
+def apply_image_transforms(img: Image.Image, params: dict) -> Image.Image:
+    """Apply per-image clockwise rotation and horizontal/vertical flips."""
+    deg = int(params.get("rotate", 0)) % 360
+    if deg == 90:
+        img = img.transpose(Image.Transpose.ROTATE_270)
+    elif deg == 180:
+        img = img.transpose(Image.Transpose.ROTATE_180)
+    elif deg == 270:
+        img = img.transpose(Image.Transpose.ROTATE_90)
+
+    if bool(params.get("flip_h", False)):
+        img = ImageOps.mirror(img)
+    if bool(params.get("flip_v", False)):
+        img = ImageOps.flip(img)
+    return img
+
 def _build_feathered_mask(fw: int, fh: int, target_w: int, target_h: int, feather: int = 16) -> Image.Image:
     mask = Image.new("L", (fw, fh), 255)
     draw = ImageDraw.Draw(mask)
@@ -141,13 +160,15 @@ def prepare_image(path: Path, params: dict, orientation: str = "horizontal") -> 
     target_w, target_h = target_size
 
     if path.suffix.lower() == ".svg":
+        deg = int(params.get("rotate", 0)) % 360
+        render_w, render_h = (target_h, target_w) if deg in (90, 270) else (target_w, target_h)
         png_bytes = cairosvg.svg2png(
             url=str(path),
-            output_width=target_w,
-            output_height=target_h,
+            output_width=render_w,
+            output_height=render_h,
         )
         with Image.open(io.BytesIO(png_bytes)) as rendered:
-            rendered = rendered.convert("RGBA")
+            rendered = apply_image_transforms(rendered.convert("RGBA"), params)
             canvas = Image.new("RGBA", target_size, (*bg, 255))
             x = (target_w - rendered.width) // 2
             y = (target_h - rendered.height) // 2
@@ -156,6 +177,8 @@ def prepare_image(path: Path, params: dict, orientation: str = "horizontal") -> 
 
     with Image.open(path) as img:
         img = ImageOps.exif_transpose(img).convert("RGB")
+        img = apply_image_transforms(img, params)
+
         mode = params.get("fit_mode", "crop")
         cx, cy = params.get("centering", [0.5, 0.5])[:2]
         centering = (float(cx), float(cy))

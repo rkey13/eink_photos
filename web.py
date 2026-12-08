@@ -893,7 +893,7 @@ function renderSidebar() {
     const memberShows = getPhotoShows(name);
     const subLabel = memberShows.length ? memberShows.join(', ') : 'Not in any slideshow';
     div.innerHTML = `
-      <img src="/photos/${encodeURIComponent(name)}" loading="lazy">
+      <img src="/thumb/${encodeURIComponent(name)}" loading="lazy">
       <div class="photo-meta">
         <span title="${name}">${name}</span>
         <small title="${subLabel}">${subLabel}</small>
@@ -1374,24 +1374,41 @@ def api_state():
         "effective_reason": effective_reason,
     })
 
+THUMB_DIR = BASE_DIR / ".thumbs"
+
+@app.route("/thumb/<path:filename>")
+def serve_thumb(filename):
+    path = safe_photo_path(filename)
+    if path.suffix.lower() == ".svg":
+        return send_from_directory(PHOTO_DIR, path.name, max_age=3600)
+    THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    thumb_path = THUMB_DIR / f"{path.name}.jpg"
+    if not thumb_path.exists() or thumb_path.stat().st_mtime < path.stat().st_mtime:
+        with Image.open(path) as img:
+            img = ImageOps.exif_transpose(img).convert("RGB")
+            img.thumbnail((160, 160), Image.Resampling.BILINEAR)
+            tmp_thumb = thumb_path.with_suffix(".tmp.jpg")
+            img.save(tmp_thumb, format="JPEG", quality=80)
+            tmp_thumb.replace(thumb_path)
+    return send_file(thumb_path, mimetype="image/jpeg", max_age=3600)
+
 @app.route("/photos/<path:filename>")
 def serve_photo(filename):
     path = safe_photo_path(filename)
-    transform = {
-        "rotate": int(request.args.get("rotate", 0)),
-        "flip_h": request.args.get("flip_h", "0") == "1",
-        "flip_v": request.args.get("flip_v", "0") == "1",
-    }
+    rotate = int(request.args.get("rotate", 0)) % 360
+    flip_h = request.args.get("flip_h", "0") == "1"
+    flip_v = request.args.get("flip_v", "0") == "1"
+    if rotate == 0 and not flip_h and not flip_v:
+        return send_from_directory(PHOTO_DIR, path.name, max_age=300)
+    transform = {"rotate": rotate, "flip_h": flip_h, "flip_v": flip_v}
     if path.suffix.lower() != ".svg":
         with Image.open(path) as img:
             img = ImageOps.exif_transpose(img).convert("RGB")
             img = apply_image_transforms(img, transform)
             buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=88)
+            img.save(buf, format="JPEG", quality=85)
             buf.seek(0)
             return send_file(buf, mimetype="image/jpeg")
-    if transform["rotate"] == 0 and not transform["flip_h"] and not transform["flip_v"]:
-        return send_from_directory(PHOTO_DIR, path.name)
     rendered = prepare_image(path, {**transform, "bg_color": [255, 255, 255]})
     buf = io.BytesIO()
     rendered.save(buf, format="PNG")
@@ -1569,6 +1586,7 @@ def api_upload():
 def api_delete(filename):
     path = safe_photo_path(filename)
     path.unlink(missing_ok=True)
+    (THUMB_DIR / f"{path.name}.jpg").unlink(missing_ok=True)
     settings = load_settings()
     settings["overrides"].pop(path.name, None)
     for show_name, members in settings["slideshows"].items():

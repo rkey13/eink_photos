@@ -2,6 +2,7 @@
 import io
 import json
 from pathlib import Path
+import markdown
 from flask import (
     Flask,
     request,
@@ -31,9 +32,83 @@ from processor import (
 TRIGGER_FILE = BASE_DIR / ".show_now"
 STATE_FILE = BASE_DIR / "current_state.json"
 PREVIEW_FILE = BASE_DIR / "current_preview.png"
+DOCS_DIR = BASE_DIR / "docs"
+
+DOC_PAGES = [
+    ("readme", "Overview & Setup", BASE_DIR / "README.md"),
+    ("web-studio", "Web Studio & Now Playing", DOCS_DIR / "web-studio.md"),
+    ("slideshows-schedules", "Slideshows & Schedules", DOCS_DIR / "slideshows-schedules.md"),
+    ("hardware-buttons", "Hardware & Rear Buttons", DOCS_DIR / "hardware-buttons.md"),
+]
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
+
+DOCS_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ page_title }} — Docs | Inky Impression 7.3"</title>
+<style>
+  :root { --bg: #121417; --panel: #1b1f24; --border: #2c323b; --text: #e6edf3; --muted: #8b949e; --accent: #3b82f6; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.9rem; padding: 0.9rem 1.4rem; background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { margin: 0; font-size: 1.15rem; }
+  .nav-links { display: flex; gap: 0.65rem; align-items: center; }
+  a.btn { background: var(--accent); color: #fff; text-decoration: none; border-radius: 6px; padding: 0.45rem 0.85rem; font-weight: 600; font-size: 0.86rem; display: inline-block; }
+  a.btn.secondary { background: #2c323b; }
+  .layout { display: grid; grid-template-columns: 250px 1fr; min-height: calc(100vh - 60px); }
+  @media (max-width: 820px) { .layout { grid-template-columns: 1fr; } }
+  .sidebar { background: var(--panel); border-right: 1px solid var(--border); padding: 1rem; display: flex; flex-direction: column; gap: 0.4rem; }
+  .sidebar small { color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 0.35rem; }
+  .doc-link { display: block; padding: 0.55rem 0.75rem; border-radius: 6px; color: var(--text); text-decoration: none; font-size: 0.9rem; border: 1px solid transparent; }
+  .doc-link:hover { background: #232830; }
+  .doc-link.active { background: #232c3d; border-color: var(--accent); font-weight: 600; }
+  .content-wrap { padding: 1.5rem 2rem; max-width: 920px; }
+  .doc-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1.5rem 1.8rem; }
+  .doc-card h1 { margin-top: 0; font-size: 1.65rem; border-bottom: 1px solid var(--border); padding-bottom: 0.5rem; }
+  .doc-card h2 { margin-top: 1.6rem; font-size: 1.22rem; color: #93c5fd; }
+  .doc-card h3 { margin-top: 1.2rem; font-size: 1.02rem; }
+  .doc-card code { background: #121417; border: 1px solid var(--border); padding: 0.12rem 0.38rem; border-radius: 4px; font-size: 0.86em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .doc-card pre { background: #121417; border: 1px solid var(--border); padding: 0.9rem 1rem; border-radius: 8px; overflow-x: auto; }
+  .doc-card pre code { border: none; padding: 0; background: transparent; }
+  .doc-card table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; }
+  .doc-card th, .doc-card td { border: 1px solid var(--border); padding: 0.55rem 0.75rem; text-align: left; }
+  .doc-card th { background: #15181d; color: var(--muted); }
+  .doc-card ul, .doc-card ol { padding-left: 1.4rem; }
+  .doc-card li { margin-bottom: 0.35rem; }
+  .source-note { margin-top: 1rem; font-size: 0.8rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Inky Impression 7.3" Documentation</h1>
+  <div class="nav-links">
+    <a class="btn secondary" href="/now">Now on Display</a>
+    <a class="btn" href="/">Back to Studio</a>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <small>Guides &amp; Reference</small>
+    {% for slug, title, _ in pages %}
+      <a class="doc-link {{ 'active' if slug == active_slug else '' }}" href="/docs/{{ slug }}">{{ title }}</a>
+    {% endfor %}
+  </aside>
+
+  <main class="content-wrap">
+    <article class="doc-card">
+      {{ body_html | safe }}
+    </article>
+    <div class="source-note">Rendered directly from <code>{{ rel_path }}</code></div>
+  </main>
+</div>
+</body>
+</html>
+"""
 
 NOW_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -65,13 +140,13 @@ NOW_TEMPLATE = """<!DOCTYPE html>
   .card h3 { margin: 0 0 0.85rem 0; font-size: 0.94rem; color: var(--muted); text-align: left; }
   .frame-img { max-width: 100%; max-height: 520px; border-radius: 6px; border: 6px solid #e5e7eb; background: #fff; box-shadow: 0 12px 30px rgba(0,0,0,0.45); }
   .orig-img { max-width: 100%; max-height: 520px; border-radius: 6px; background: #000; }
-  .empty-note { padding: 3rem 1rem; color: var(--muted); }
 </style>
 </head>
 <body>
 <header>
   <h1>Now on Display — Inky Impression 7.3"</h1>
   <div class="nav-links">
+    <a class="btn secondary" href="/docs">Docs</a>
     <a class="btn secondary" id="editLink" href="/">Edit in Studio</a>
     <a class="btn" href="/">Back to Studio</a>
   </div>
@@ -240,6 +315,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   </h1>
   <div class="global-bar">
     <a class="btn secondary" href="/now">Now on Display</a>
+    <a class="btn secondary" href="/docs">Docs</a>
     <label>Active Slideshow
       <select id="activeShowSelect"></select>
     </label>
@@ -888,6 +964,25 @@ def safe_photo_path(filename: str) -> Path:
 @app.route("/")
 def index():
     return render_template_string(HTML_TEMPLATE)
+
+@app.route("/docs")
+@app.route("/docs/<slug>")
+def docs_page(slug: str = "readme"):
+    page_map = {s: (title, path) for s, title, path in DOC_PAGES}
+    if slug not in page_map:
+        abort(404)
+    title, path = page_map[slug]
+    md_text = path.read_text(encoding="utf-8") if path.is_file() else f"# {title}\nDocumentation file not found."
+    body_html = markdown.markdown(md_text, extensions=["fenced_code", "tables"])
+    rel_path = path.relative_to(BASE_DIR)
+    return render_template_string(
+        DOCS_TEMPLATE,
+        pages=DOC_PAGES,
+        active_slug=slug,
+        page_title=title,
+        body_html=body_html,
+        rel_path=str(rel_path),
+    )
 
 @app.route("/now")
 def now_page():

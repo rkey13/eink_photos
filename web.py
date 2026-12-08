@@ -271,7 +271,7 @@ NOW_TEMPLATE = """<!DOCTYPE html>
   .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; text-transform: uppercase; }
   .badge.playing { background: rgba(34,197,94,0.18); color: var(--green); border: 1px solid rgba(34,197,94,0.4); }
   .badge.paused { background: rgba(245,158,11,0.18); color: var(--amber); border: 1px solid rgba(245,158,11,0.4); }
-  .badge.cleared { background: #2c323b; color: var(--muted); border: 1px solid var(--border); }
+  .badge.cleared, .badge.quiet_hours { background: #2c323b; color: #93c5fd; border: 1px solid #334155; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.25rem; }
   .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; text-align: center; }
   .card h3 { margin: 0 0 0.85rem 0; font-size: 0.94rem; color: var(--muted); text-align: left; }
@@ -448,7 +448,7 @@ async function pollCurrent() {
 
     const status = data.status || 'playing';
     const badge = document.getElementById('curStatus');
-    badge.textContent = status.toUpperCase();
+    badge.textContent = status.replace('_', ' ').toUpperCase();
     badge.className = 'badge ' + status;
 
     const pauseBtn = document.getElementById('pauseBtn');
@@ -741,8 +741,23 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     <p style="font-size:0.84rem; color:var(--muted); margin-top:0;">
       When enabled, matching rules automatically switch the active slideshow during their time window. Outside scheduled windows, the frame falls back to your selected <b>Active Slideshow</b>.
     </p>
+    <div style="background:#15181d; border:1px solid var(--border); border-radius:8px; padding:0.75rem; margin-bottom:1rem;">
+      <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.6rem;">
+        <label style="font-weight:600; cursor:pointer;"><input type="checkbox" id="quietEnabledCheck"> Nighttime Quiet Hours (Pause Refreshes)</label>
+        <div style="display:flex; align-items:center; gap:0.45rem; font-size:0.85rem;">
+          <span>From</span>
+          <input type="time" id="quietStartInput" value="23:00">
+          <span>to</span>
+          <input type="time" id="quietEndInput" value="07:00">
+        </div>
+      </div>
+      <div style="margin-top:0.5rem; font-size:0.83rem; color:var(--muted);">
+        <label style="cursor:pointer;"><input type="checkbox" id="quietClearCheck"> Clear screen to white when quiet hours start (automatically resumes image in the morning)</label>
+      </div>
+    </div>
+
     <div style="margin-bottom:0.9rem; display:flex; align-items:center; justify-content:space-between;">
-      <label style="font-weight:600; cursor:pointer;"><input type="checkbox" id="scheduleEnabledCheck"> Enable Automatic Schedule</label>
+      <label style="font-weight:600; cursor:pointer;"><input type="checkbox" id="scheduleEnabledCheck"> Enable Automatic Slideshow Schedule</label>
       <button class="secondary small" onclick="addScheduleRow()">+ Add Time Rule</button>
     </div>
     <div id="scheduleRows"></div>
@@ -1170,6 +1185,10 @@ async function deleteCurrentPhoto() {
 }
 
 function openScheduleModal() {
+  document.getElementById('quietEnabledCheck').checked = Boolean(state.settings.slideshow.quiet_hours_enabled);
+  document.getElementById('quietStartInput').value = state.settings.slideshow.quiet_start || '23:00';
+  document.getElementById('quietEndInput').value = state.settings.slideshow.quiet_end || '07:00';
+  document.getElementById('quietClearCheck').checked = Boolean(state.settings.slideshow.quiet_clear_screen);
   document.getElementById('scheduleEnabledCheck').checked = Boolean(state.settings.slideshow.schedule_enabled);
   const container = document.getElementById('scheduleRows');
   container.innerHTML = '';
@@ -1217,10 +1236,21 @@ async function saveSchedules() {
     days: [...row.querySelectorAll('.day-cb:checked')].map(cb => parseInt(cb.value, 10))
   }));
   const schedule_enabled = document.getElementById('scheduleEnabledCheck').checked;
+  const quiet_hours_enabled = document.getElementById('quietEnabledCheck').checked;
+  const quiet_start = document.getElementById('quietStartInput').value || '23:00';
+  const quiet_end = document.getElementById('quietEndInput').value || '07:00';
+  const quiet_clear_screen = document.getElementById('quietClearCheck').checked;
   const res = await fetch('/api/schedules', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ schedule_enabled, schedules })
+    body: JSON.stringify({
+      schedule_enabled,
+      quiet_hours_enabled,
+      quiet_start,
+      quiet_end,
+      quiet_clear_screen,
+      schedules
+    })
   });
   if (res.ok) {
     toast('Saved slideshow schedule');
@@ -1477,6 +1507,10 @@ def api_schedules():
     body = request.get_json(force=True)
     settings = load_settings()
     settings["slideshow"]["schedule_enabled"] = bool(body.get("schedule_enabled", False))
+    settings["slideshow"]["quiet_hours_enabled"] = bool(body.get("quiet_hours_enabled", False))
+    settings["slideshow"]["quiet_start"] = str(body.get("quiet_start", "23:00"))
+    settings["slideshow"]["quiet_end"] = str(body.get("quiet_end", "07:00"))
+    settings["slideshow"]["quiet_clear_screen"] = bool(body.get("quiet_clear_screen", False))
     settings["schedules"] = body.get("schedules", [])
     save_settings(settings)
     TRIGGER_FILE.write_text("", encoding="utf-8")

@@ -18,3 +18,9 @@ Click **Schedule** in the top bar to automate slideshow switching:
 2. Click **+ Add Time Rule**, select a target slideshow, set **Start** and **End** times (`HH:MM`), and check the active days (`Mon`–`Sun`).
 3. **Overnight Rules Supported:** If End time is earlier than Start time (e.g., `20:00` to `07:00`), the rule spans midnight automatically.
 4. **Fallback Behavior:** Whenever current time does not match any enabled rule, `frame.py` automatically falls back to the manual **Active Slideshow**.
+
+## 4. Nighttime Quiet Hours
+Open **Schedule** in the top bar to enable **Nighttime Quiet Hours**:
+* Set a **From** and **To** time window (supports overnight spans such as `23:00` to `07:00`).
+* Automatic e-ink screen flashes pause during quiet hours (`/now` displays a **QUIET HOURS** status badge).
+* Optionally check **Clear screen to white when quiet hours start** to blank the display overnight and automatically resume showing photos in the morning.

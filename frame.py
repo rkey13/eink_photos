@@ -15,6 +15,7 @@ from processor import (
     PHOTO_DIR,
     ALL_PHOTOS_KEY,
     load_settings,
+    is_quiet_hours,
     resolve_active_slideshow,
     get_slideshow_photos,
     get_photo_params,
@@ -176,6 +177,7 @@ def main():
     active_show, reason = resolve_active_slideshow(settings)
     photos = build_queue(settings, active_show)
     idx = 0
+    was_quiet = False
 
     while True:
         settings = load_settings()
@@ -198,9 +200,15 @@ def main():
         params = get_photo_params(current_photo.name, settings)
         interval = max(5, int(settings["slideshow"]["interval_seconds"]))
         orientation = settings["slideshow"].get("orientation", "horizontal")
+        quiet_now = is_quiet_hours(settings)
 
         with state["lock"]:
-            cur_status = "paused" if state["paused"] else "playing"
+            if state["paused"]:
+                cur_status = "paused"
+            elif quiet_now:
+                cur_status = "quiet_hours"
+            else:
+                cur_status = "playing"
 
         print(
             f"[{active_show} | {reason}] Displaying [{idx % len(photos) + 1}/{len(photos)}]: "
@@ -252,12 +260,14 @@ def main():
                     continue
                 elif action == "pause_toggle":
                     orientation = settings["slideshow"].get("orientation", "horizontal")
+                    q_now = is_quiet_hours(settings)
+                    new_stat = "paused" if paused else ("quiet_hours" if q_now else "playing")
                     record_current_state(
                         filename=current_photo.name,
                         slideshow=active_show,
                         reason=reason,
                         orientation=orientation,
-                        status="paused" if paused else "playing",
+                        status=new_stat,
                     )
                     if not paused:
                         elapsed = 0.0
@@ -285,6 +295,40 @@ def main():
                     idx = (idx + 1) % len(photos)
                     break
             else:
+                quiet_now = is_quiet_hours(settings)
+                orientation = settings["slideshow"].get("orientation", "horizontal")
+
+                if quiet_now and not was_quiet:
+                    was_quiet = True
+                    print("[Quiet Hours] Entered quiet hours — pausing automatic refreshes")
+                    if settings["slideshow"].get("quiet_clear_screen"):
+                        blank = Image.new("RGB", (WIDTH, HEIGHT), (255, 255, 255))
+                        show_image(blank, 0.5)
+                        record_current_state(
+                            filename=None,
+                            slideshow=active_show,
+                            reason=reason,
+                            orientation=orientation,
+                            status="quiet_hours",
+                            logical_img=blank,
+                        )
+                    elif not paused:
+                        record_current_state(
+                            filename=current_photo.name,
+                            slideshow=active_show,
+                            reason=reason,
+                            orientation=orientation,
+                            status="quiet_hours",
+                        )
+                elif not quiet_now and was_quiet:
+                    was_quiet = False
+                    print("[Quiet Hours] Quiet hours ended — resuming normal slideshow")
+                    if not paused:
+                        break
+
+                if quiet_now:
+                    continue
+
                 scheduled_show, _ = resolve_active_slideshow(settings)
                 if scheduled_show != active_show:
                     break

@@ -39,3 +39,16 @@ Keep pictureframe-web.service bounded in memory and give it scheduling priority 
 
 ## 5. Optional Remote Access
 Install Tailscale or ZeroTier on the Pi so you can reach /, /now, and /drop remotely without port forwarding.
+
+## 6. Friendly Local URL (http://frame.local/) & Port 80 Redirect
+Set the Pi's hostname to frame so Avahi mDNS resolves frame.local on the LAN, update /etc/hosts, and forward port 80 to Flask on port 5000:
+
+    sudo hostnamectl set-hostname frame
+    sudo sed -i 's/127\.0\.1\.1.*raspberrypi/127.0.1.1\tframe/' /etc/hosts
+    sudo systemctl restart avahi-daemon
+
+    sudo iptables -t nat -A PREROUTING -p tcp --dport 80 -j REDIRECT --to-port 5000
+    sudo apt install -y iptables-persistent
+    sudo netfilter-persistent save
+
+Once active, opening http://frame.local/ automatically serves the Studio on port 80 and sets the Phone Guest Drop QR code to http://frame.local/drop.

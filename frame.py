@@ -100,7 +100,20 @@ def show_image(img: Image.Image, saturation: float):
         display.set_image(img, saturation=float(saturation))
     except TypeError:
         display.set_image(img)
-    display.show()
+    err: list[BaseException] = []
+    def _worker() -> None:
+        try:
+            display.show()
+        except BaseException as exc:
+            err.append(exc)
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    t.join(60.0)
+    if t.is_alive():
+        print("[Watchdog] display.show() hung for >60s; exiting for systemd recovery.", flush=True)
+        os._exit(1)
+    if err:
+        raise err[0]
 
 def watch_web_triggers():
     while True:

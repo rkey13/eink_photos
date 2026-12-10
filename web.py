@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import io
 import json
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -661,6 +663,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <input type="file" id="fileUpload" multiple accept=".jpg,.jpeg,.png,.webp,.bmp,.svg" style="display:none" onchange="uploadFiles(this.files)">
       <button style="width:100%" onclick="document.getElementById('fileUpload').click()">+ Upload Photos / SVGs</button>
       <button class="secondary small" style="width:100%" onclick="openQrModal()">Upload from Phone (QR Code)</button>
+      <button class="secondary small" id="cloudSyncBtn" style="width:100%" onclick="syncCloudNow()">Sync Cloud Photos</button>
     </div>
     <div class="photo-list" id="photoList"></div>
   </aside>
@@ -1412,6 +1415,31 @@ async function saveSchedules() {
   }
 }
 
+async function syncCloudNow() {
+  const btn = document.getElementById('cloudSyncBtn');
+  if (!btn || btn.disabled) return;
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Syncing Cloud...';
+  try {
+    const res = await fetch('/api/sync', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      toast(data.error || 'Cloud sync failed');
+    } else {
+      const n = (data.added || []).length;
+      toast(n > 0 ? `Synced ${n} new photo${n === 1 ? '' : 's'} from cloud` : 'Cloud sync complete (no new photos)');
+      if (typeof loadState === 'function') await loadState();
+      else if (typeof init === 'function') await init();
+    }
+  } catch (e) {
+    toast('Cloud sync request failed');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
 window.addEventListener('resize', updateCropOverlay);
 init();
 </script>
@@ -1836,6 +1864,34 @@ def api_delete(filename):
             members.remove(path.name)
     save_settings(settings)
     return jsonify({"ok": True})
+
+SYNC_LOCK = threading.Lock()
+
+@app.route("/api/sync", methods=["POST"])
+def api_sync_cloud():
+    if not SYNC_LOCK.acquire(blocking=False):
+        return jsonify({"ok": False, "error": "Cloud sync already in progress"}), 409
+    try:
+        before = set(list_all_library_photos())
+        sync_script = BASE_DIR / "cloud_sync.py"
+        if not sync_script.is_file():
+            return jsonify({"ok": False, "error": "cloud_sync.py not found"}), 404
+        res = subprocess.run(
+            [sys.executable, str(sync_script)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        after = set(list_all_library_photos())
+        added = sorted(after - before)
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or "Sync failed").strip().splitlines()[-1]
+            return jsonify({"ok": False, "error": err, "added": added}), 500
+        return jsonify({"ok": True, "added": added, "output": res.stdout.strip()})
+    except subprocess.TimeoutExpired:
+        return jsonify({"ok": False, "error": "Cloud sync timed out"}), 504
+    finally:
+        SYNC_LOCK.release()
 
 @app.route("/api/show/<path:filename>", methods=["POST"])
 def api_show_now(filename):

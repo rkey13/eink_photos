@@ -74,6 +74,12 @@ def record_current_state(
         except Exception:
             existing = {}
 
+    now_ts = time.time()
+    try:
+        interval_sec = max(5, int(load_settings().get("slideshow", {}).get("interval_seconds", 60)))
+    except Exception:
+        interval_sec = 60
+
     payload = {
         "filename": filename if filename is not None else existing.get("filename"),
         "description": description if description is not None else existing.get("description", ""),
@@ -82,7 +88,9 @@ def record_current_state(
         "orientation": orientation,
         "status": status,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "updated_ts": time.time(),
+        "updated_ts": now_ts,
+        "interval_seconds": interval_sec,
+        "next_update_ts": now_ts + interval_sec,
     }
     if status == "cleared":
         payload["filename"] = None

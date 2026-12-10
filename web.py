@@ -318,6 +318,10 @@ NOW_TEMPLATE = """<!DOCTYPE html>
         <small>Last Updated</small>
         <strong id="curUpdated">—</strong>
       </div>
+      <div class="meta-item">
+        <small>Next Update</small>
+        <strong id="curCountdown">—</strong>
+      </div>
     </div>
     <div>
       <span class="badge playing" id="curStatus">PLAYING</span>
@@ -369,6 +373,36 @@ NOW_TEMPLATE = """<!DOCTYPE html>
 <script>
 let lastTs = null;
 let cachedSettings = null;
+let nextUpdateTs = null;
+let currentStatus = 'playing';
+
+function formatCountdown(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}
+
+function updateCountdownDisplay() {
+  const el = document.getElementById('curCountdown');
+  if (!el) return;
+  if (currentStatus === 'paused' || currentStatus === 'cleared') {
+    el.textContent = 'Paused';
+    return;
+  }
+  if (currentStatus === 'quiet_hours') {
+    el.textContent = 'Quiet Hours';
+    return;
+  }
+  if (!nextUpdateTs) {
+    el.textContent = '—';
+    return;
+  }
+  const rem = nextUpdateTs - (Date.now() / 1000);
+  el.textContent = rem <= 0 ? 'Updating...' : formatCountdown(rem);
+}
 
 function openQrModal() {
   const url = `${window.location.origin}/drop`;
@@ -476,6 +510,10 @@ async function pollCurrent() {
     document.getElementById('curShow').textContent = data.reason ? `${showName} (${data.reason})` : showName;
     document.getElementById('curOrient').textContent = data.orientation || '—';
     document.getElementById('curUpdated').textContent = data.updated_at || '—';
+    currentStatus = status;
+    const intervalSec = Number(data.interval_seconds || (cachedSettings?.slideshow?.interval_seconds) || 60);
+    nextUpdateTs = data.next_update_ts ? Number(data.next_update_ts) : (data.updated_ts ? Number(data.updated_ts) + intervalSec : null);
+    updateCountdownDisplay();
 
     const editLink = document.getElementById('editLink');
     if (fname) {
@@ -506,6 +544,7 @@ async function pollCurrent() {
 loadSlideshowOptions();
 pollCurrent();
 setInterval(pollCurrent, 4000);
+setInterval(updateCountdownDisplay, 1000);
 </script>
 </body>
 </html>
@@ -726,6 +765,39 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <label><span>Letterbox Mat Color</span></label>
           <input type="color" id="bgColor" value="#ffffff" onchange="onControlChange()">
         </div>
+
+        <details class="control-group" style="grid-column: 1 / -1; background: rgba(15,23,42,0.55); border: 1px solid #334155; border-radius: 8px; padding: 0.65rem 0.8rem;">
+          <summary style="cursor:pointer; font-weight:600; font-size:0.88rem; color:#e2e8f0; display:flex; justify-content:space-between; align-items:center;">
+            <span>E-Ink Pigment Balance (Spectra 6)</span>
+            <button type="button" class="secondary small" onclick="event.preventDefault(); resetPigments();">Reset Pigments</button>
+          </summary>
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.65rem; margin-top: 0.7rem;">
+            <div>
+              <label style="display:flex; justify-content:space-between; font-size:0.8rem;"><span><span style="color:#f87171;">&#9679;</span> Red</span><b id="pigRedVal">1.00</b></label>
+              <input type="range" id="pigRed" min="0.5" max="1.5" step="0.05" value="1.0" oninput="onControlChange()">
+            </div>
+            <div>
+              <label style="display:flex; justify-content:space-between; font-size:0.8rem;"><span><span style="color:#facc15;">&#9679;</span> Yellow</span><b id="pigYellowVal">1.00</b></label>
+              <input type="range" id="pigYellow" min="0.5" max="1.5" step="0.05" value="1.0" oninput="onControlChange()">
+            </div>
+            <div>
+              <label style="display:flex; justify-content:space-between; font-size:0.8rem;"><span><span style="color:#4ade80;">&#9679;</span> Green</span><b id="pigGreenVal">1.00</b></label>
+              <input type="range" id="pigGreen" min="0.5" max="1.5" step="0.05" value="1.0" oninput="onControlChange()">
+            </div>
+            <div>
+              <label style="display:flex; justify-content:space-between; font-size:0.8rem;"><span><span style="color:#60a5fa;">&#9679;</span> Blue</span><b id="pigBlueVal">1.00</b></label>
+              <input type="range" id="pigBlue" min="0.5" max="1.5" step="0.05" value="1.0" oninput="onControlChange()">
+            </div>
+            <div>
+              <label style="display:flex; justify-content:space-between; font-size:0.8rem;"><span><span style="color:#94a3b8;">&#9679;</span> Black</span><b id="pigBlackVal">1.00</b></label>
+              <input type="range" id="pigBlack" min="0.5" max="1.5" step="0.05" value="1.0" oninput="onControlChange()">
+            </div>
+            <div>
+              <label style="display:flex; justify-content:space-between; font-size:0.8rem;"><span><span style="color:#f8fafc;">&#9679;</span> White</span><b id="pigWhiteVal">1.00</b></label>
+              <input type="range" id="pigWhite" min="0.5" max="1.5" step="0.05" value="1.0" oninput="onControlChange()">
+            </div>
+          </div>
+        </details>
       </div>
 
       <div class="actions">
@@ -976,6 +1048,13 @@ function selectPhoto(name) {
   document.getElementById('colorBoost').value = params.color_boost;
   document.getElementById('contrast').value = params.contrast;
   document.getElementById('bgColor').value = rgbToHex(params.bg_color);
+  const pigs = params.pigments || {};
+  document.getElementById('pigRed').value = pigs.red ?? 1.0;
+  document.getElementById('pigYellow').value = pigs.yellow ?? 1.0;
+  document.getElementById('pigGreen').value = pigs.green ?? 1.0;
+  document.getElementById('pigBlue').value = pigs.blue ?? 1.0;
+  document.getElementById('pigBlack').value = pigs.black ?? 1.0;
+  document.getElementById('pigWhite').value = pigs.white ?? 1.0;
 
   syncLabels();
   refreshSourcePreview();
@@ -989,6 +1068,19 @@ function syncLabels() {
   document.getElementById('satVal').textContent = Number(document.getElementById('saturation').value).toFixed(2);
   document.getElementById('boostVal').textContent = Number(document.getElementById('colorBoost').value).toFixed(2);
   document.getElementById('contrastVal').textContent = Number(document.getElementById('contrast').value).toFixed(2);
+  document.getElementById('pigRedVal').textContent = Number(document.getElementById('pigRed').value).toFixed(2);
+  document.getElementById('pigYellowVal').textContent = Number(document.getElementById('pigYellow').value).toFixed(2);
+  document.getElementById('pigGreenVal').textContent = Number(document.getElementById('pigGreen').value).toFixed(2);
+  document.getElementById('pigBlueVal').textContent = Number(document.getElementById('pigBlue').value).toFixed(2);
+  document.getElementById('pigBlackVal').textContent = Number(document.getElementById('pigBlack').value).toFixed(2);
+  document.getElementById('pigWhiteVal').textContent = Number(document.getElementById('pigWhite').value).toFixed(2);
+}
+
+function resetPigments() {
+  for (const id of ['pigRed', 'pigYellow', 'pigGreen', 'pigBlue', 'pigBlack', 'pigWhite']) {
+    document.getElementById(id).value = 1.0;
+  }
+  onControlChange();
 }
 
 function currentFormParams() {
@@ -1003,7 +1095,15 @@ function currentFormParams() {
     saturation: parseFloat(document.getElementById('saturation').value),
     color_boost: parseFloat(document.getElementById('colorBoost').value),
     contrast: parseFloat(document.getElementById('contrast').value),
-    bg_color: hexToRgb(document.getElementById('bgColor').value)
+    bg_color: hexToRgb(document.getElementById('bgColor').value),
+    pigments: {
+      red: parseFloat(document.getElementById('pigRed').value),
+      yellow: parseFloat(document.getElementById('pigYellow').value),
+      green: parseFloat(document.getElementById('pigGreen').value),
+      blue: parseFloat(document.getElementById('pigBlue').value),
+      black: parseFloat(document.getElementById('pigBlack').value),
+      white: parseFloat(document.getElementById('pigWhite').value)
+    }
   };
 }
 
@@ -1083,6 +1183,12 @@ function refreshSimulation() {
     brightness: p.brightness,
     saturation: p.saturation,
     color_boost: p.color_boost,
+    p_red: p.pigments.red,
+    p_yellow: p.pigments.yellow,
+    p_green: p.pigments.green,
+    p_blue: p.pigments.blue,
+    p_black: p.pigments.black,
+    p_white: p.pigments.white,
     contrast: p.contrast,
     bg: p.bg_color.join(','),
     t: Date.now()
@@ -1501,6 +1607,10 @@ def api_simulate(filename):
         "flip_h": request.args.get("flip_h", "0") == "1",
         "flip_v": request.args.get("flip_v", "0") == "1",
         "centering": [float(request.args.get("cx", 0.5)), float(request.args.get("cy", 0.5))],
+        "pigments": {
+            k: float(request.args.get(f"p_{k}", 1.0))
+            for k in ("red", "yellow", "green", "blue", "black", "white")
+        },
         "brightness": float(request.args.get("brightness", 1.0)),
         "saturation": float(request.args.get("saturation", 0.6)),
         "color_boost": float(request.args.get("color_boost", 1.25)),

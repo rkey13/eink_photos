@@ -1,3 +1,4 @@
+import numpy as np
 #!/usr/bin/env python3
 import io
 import json
@@ -197,6 +198,13 @@ def apply_image_transforms(img: Image.Image, params: dict) -> Image.Image:
         img = img.rotate(90, expand=True)
     return img
 
+def _composite_alpha_to_rgb(img: Image.Image, bg_color: tuple[int, int, int]) -> Image.Image:
+    if img.mode in ("RGBA", "LA") or ("transparency" in img.info):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGBA", rgba.size, (*bg_color, 255))
+        return Image.alpha_composite(bg, rgba).convert("RGB")
+    return img.convert("RGB")
+
 def rasterize_svg(path: Path, target_w: int, target_h: int, bg_color: tuple[int, int, int]) -> Image.Image:
     bg_hex = "#{:02x}{:02x}{:02x}".format(*bg_color)
     cache_dir = BASE_DIR / ".thumbs"
@@ -218,9 +226,13 @@ def rasterize_svg(path: Path, target_w: int, target_h: int, bg_color: tuple[int,
                     "-o", str(tmp_path),
                 ],
                 check=True,
-                timeout=20,
+                timeout=30,
             )
             os.replace(tmp_path, cached_png)
+        except Exception as exc:
+            print(f"[SVG Rasterize Error] {path.name}: {exc}")
+            fallback = Image.new("RGB", (target_w, target_h), bg_color)
+            return fallback
         finally:
             tmp_path.unlink(missing_ok=True)
 
@@ -234,18 +246,51 @@ def load_source_image(path: Path, target_w: int, target_h: int, bg_color: tuple[
         if img.format == "JPEG":
             img.draft("RGB", (max(target_w, target_h) * 2, max(target_w, target_h) * 2))
         img = ImageOps.exif_transpose(img)
+        img = _composite_alpha_to_rgb(img, bg_color)
         if max(img.size) > 1600:
             img.thumbnail((1600, 1600), Image.Resampling.BILINEAR)
-        return img.convert("RGB")
+        return img
 
 def fit_blur_background(img: Image.Image, target_w: int, target_h: int, centering: tuple[float, float]) -> Image.Image:
     bg = ImageOps.fit(img, (target_w, target_h), Image.Resampling.LANCZOS, centering=centering)
-    bg = bg.filter(ImageFilter.GaussianBlur(radius=28))
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=24))
     fg = ImageOps.contain(img, (target_w, target_h), Image.Resampling.LANCZOS)
     x = (target_w - fg.width) // 2
     y = (target_h - fg.height) // 2
     bg.paste(fg, (x, y))
     return bg
+
+
+PIGMENT_KEYS = ("red", "yellow", "green", "blue", "black", "white")
+PIGMENT_TARGETS = {
+    "red": np.array([255.0, 0.0, 0.0], dtype=np.float32),
+    "yellow": np.array([255.0, 255.0, 0.0], dtype=np.float32),
+    "green": np.array([0.0, 255.0, 0.0], dtype=np.float32),
+    "blue": np.array([0.0, 0.0, 255.0], dtype=np.float32),
+    "black": np.array([0.0, 0.0, 0.0], dtype=np.float32),
+    "white": np.array([255.0, 255.0, 255.0], dtype=np.float32),
+}
+
+def apply_pigment_adjustments(img: Image.Image, params: dict) -> Image.Image:
+    pigments = params.get("pigments") or {}
+    gains = {k: float(pigments.get(k, params.get(f"pigment_{k}", 1.0))) for k in PIGMENT_KEYS}
+    if all(abs(g - 1.0) < 1e-3 for g in gains.values()):
+        return img
+
+    arr = np.asarray(img, dtype=np.float32)
+    out = arr.copy()
+    max_dist = 441.67294  # sqrt(255^2 * 3)
+
+    for key, gain in gains.items():
+        if abs(gain - 1.0) < 1e-3:
+            continue
+        target = PIGMENT_TARGETS[key]
+        dist = np.linalg.norm(arr - target, axis=-1, keepdims=True)
+        weight = np.clip(1.0 - (dist / max_dist), 0.0, 1.0) ** 1.5
+        strength = (gain - 1.0) * 0.65
+        out += (target - arr) * weight * strength
+
+    return Image.fromarray(np.clip(out, 0.0, 255.0).astype(np.uint8), mode="RGB")
 
 def prepare_image(path: Path, params: dict | None = None, orientation: str = "horizontal") -> Image.Image:
     params = params or get_photo_params(path.name)
@@ -278,6 +323,7 @@ def prepare_image(path: Path, params: dict | None = None, orientation: str = "ho
     if contrast != 1.0:
         canvas = ImageEnhance.Contrast(canvas).enhance(contrast)
 
+    canvas = apply_pigment_adjustments(canvas, params)
     return canvas
 
 def simulate_spectra6(img: Image.Image, saturation: float = 0.6) -> Image.Image:

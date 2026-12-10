@@ -50,9 +50,9 @@ DEFAULT_SETTINGS = {
         "rotate": 0,
         "flip_h": False,
         "flip_v": False,
-        "brightness": 1.0,
-        "saturation": 0.6,
-        "color_boost": 1.25,
+        "brightness": 0.97,
+        "saturation": 0.85,
+        "color_boost": 1.35,
         "pigments": {"red": 1.0, "yellow": 1.0, "green": 1.0, "blue": 1.0, "black": 1.0, "white": 1.0},
         "contrast": 1.08,
         "bg_color": [255, 255, 255],
@@ -265,13 +265,37 @@ def fit_blur_background(img: Image.Image, target_w: int, target_h: int, centerin
 
 PIGMENT_KEYS = ("red", "yellow", "green", "blue", "black", "white")
 PIGMENT_TARGETS = {
-    "red": np.array([255.0, 0.0, 0.0], dtype=np.float32),
-    "yellow": np.array([255.0, 255.0, 0.0], dtype=np.float32),
-    "green": np.array([0.0, 255.0, 0.0], dtype=np.float32),
-    "blue": np.array([0.0, 0.0, 255.0], dtype=np.float32),
-    "black": np.array([0.0, 0.0, 0.0], dtype=np.float32),
-    "white": np.array([255.0, 255.0, 255.0], dtype=np.float32),
+    "red": np.array([185.0, 32.0, 32.0], dtype=np.float32),
+    "yellow": np.array([230.0, 195.0, 25.0], dtype=np.float32),
+    "green": np.array([28.0, 128.0, 56.0], dtype=np.float32),
+    "blue": np.array([24.0, 62.0, 168.0], dtype=np.float32),
+    "black": np.array([22.0, 22.0, 24.0], dtype=np.float32),
+    "white": np.array([242.0, 242.0, 238.0], dtype=np.float32),
 }
+
+
+def lift_pastel_chroma(img: Image.Image, strength: float = 0.42) -> Image.Image:
+    """Deepen bright, low-to-mid saturation tints (like light blue skies/water)
+    so Floyd-Steinberg dithering places dense ink dots instead of sparse speckles."""
+    if strength <= 0.0:
+        return img
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    cmax = arr.max(axis=-1, keepdims=True)
+    cmin = arr.min(axis=-1, keepdims=True)
+    chroma = cmax - cmin
+
+    # Target bright pixels (cmax > 0.55) that have noticeable color (chroma > 0.04)
+    # Neutral whites/grays (chroma <= 0.04) stay clean white.
+    bright_mask = np.clip((cmax - 0.50) / 0.50, 0.0, 1.0)
+    color_mask = np.clip((chroma - 0.04) / 0.25, 0.0, 1.0)
+    mask = bright_mask * color_mask * strength
+
+    # Pull non-dominant channels down slightly and deepen highlight luminance
+    # so pale blue/cyan/pink shifts into a richer ink-dithering zone.
+    lum = arr.mean(axis=-1, keepdims=True)
+    boosted = lum + (arr - lum) * (1.0 + 0.85 * mask)
+    boosted -= mask * 0.14 * cmax
+    return Image.fromarray(np.clip(boosted * 255.0, 0.0, 255.0).astype(np.uint8), mode="RGB")
 
 def apply_pigment_adjustments(img: Image.Image, params: dict) -> Image.Image:
     pigments = params.get("pigments") or {}
@@ -325,6 +349,9 @@ def prepare_image(path: Path, params: dict | None = None, orientation: str = "ho
     if contrast != 1.0:
         canvas = ImageEnhance.Contrast(canvas).enhance(contrast)
 
+    pastel_lift = float(params.get("pastel_lift", 0.42))
+    canvas = lift_pastel_chroma(canvas, pastel_lift)
+
     canvas = apply_pigment_adjustments(canvas, params)
     return canvas
 
@@ -336,8 +363,8 @@ def simulate_spectra6(img: Image.Image, saturation: float = 0.6) -> Image.Image:
     flat_pal.extend([0, 0, 0] * (256 - len(SPECTRA6_PALETTE)))
     pal_img.putpalette(flat_pal)
 
-    sat = max(0.0, min(1.0, float(saturation)))
-    if sat < 1.0:
-        img = ImageEnhance.Color(img).enhance(0.55 + 0.45 * sat)
+    sat = max(0.0, min(1.5, float(saturation)))
+    if abs(sat - 1.0) > 1e-3:
+        img = ImageEnhance.Color(img).enhance(0.75 + 0.35 * sat)
 
     return img.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG).convert("RGB")

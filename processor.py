@@ -53,8 +53,10 @@ DEFAULT_SETTINGS = {
         "brightness": 1.0,
         "saturation": 0.6,
         "color_boost": 1.25,
+        "pigments": {"red": 1.0, "yellow": 1.0, "green": 1.0, "blue": 1.0, "black": 1.0, "white": 1.0},
         "contrast": 1.08,
         "bg_color": [255, 255, 255],
+        "pigments": {"red": 1.0, "yellow": 1.0, "green": 1.0, "blue": 1.0, "black": 1.0, "white": 1.0},
     },
     "overrides": {},
 }

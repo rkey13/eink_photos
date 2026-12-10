@@ -1647,6 +1647,10 @@ def api_photo_config(filename):
         "color_boost": float(body.get("color_boost", 1.25)),
         "contrast": float(body.get("contrast", 1.08)),
         "bg_color": [int(c) for c in body.get("bg_color", [255, 255, 255])[:3]],
+        "pigments": {
+            k: float((body.get("pigments") or {}).get(k, 1.0))
+            for k in ("red", "yellow", "green", "blue", "black", "white")
+        },
     }
     save_settings(settings)
     return jsonify({"ok": True})
